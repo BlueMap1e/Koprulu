@@ -1,0 +1,502 @@
+﻿<ui:FluentWindow x:Class="Koprulu.App.MainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:conv="clr-namespace:Koprulu.App.Converters"
+                 Title="Koprulu · 克普鲁战役管理器"
+                 Width="1120"
+                 Height="740"
+                 MinWidth="920"
+                 MinHeight="620"
+                 AllowDrop="True"
+                 Drop="Window_Drop"
+                 DragOver="Window_DragOver"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 WindowStartupLocation="CenterScreen">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+        <conv:InverseBoolToVisibilityConverter x:Key="InvBoolToVis" />
+        <conv:IndexEqualsVisibilityConverter x:Key="IndexEqVis" />
+        <conv:NullToVisibilityConverter x:Key="NullToVis" />
+        <conv:CampaignDisplayConverter x:Key="CampaignDisplay" />
+        <conv:FileSizeConverter x:Key="FileSize" />
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0" Title="Koprulu · 克普鲁战役管理器" ShowMaximize="True" ShowMinimize="True" />
+
+        <Grid Grid.Row="1" Margin="16,8,16,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="196" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Navigation Sidebar -->
+            <Border Grid.Column="0"
+                    Padding="10"
+                    CornerRadius="10"
+                    Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <DockPanel LastChildFill="False">
+                    <StackPanel DockPanel.Dock="Top">
+                        <TextBlock Text="导航"
+                                   FontSize="12"
+                                   Opacity="0.6"
+                                   Margin="8,4,8,8" />
+
+                        <RadioButton Content="战役总览"
+                                     IsChecked="True"
+                                     Margin="0,2"
+                                     Padding="12,10"
+                                     HorizontalContentAlignment="Left"
+                                     Click="NavOverview_Click"
+                                     Style="{StaticResource DefaultRadioButtonStyle}" />
+                        <RadioButton x:Name="NavLibraryRadio"
+                                     Content="战役库 (CCM / 非CCM)"
+                                     Margin="0,2"
+                                     Padding="12,10"
+                                     HorizontalContentAlignment="Left"
+                                     Click="NavLibrary_Click"
+                                     Style="{StaticResource DefaultRadioButtonStyle}" />
+                        <RadioButton x:Name="NavSettingsRadio"
+                                     Content="设置与日志"
+                                     Margin="0,2"
+                                     Padding="12,10"
+                                     HorizontalContentAlignment="Left"
+                                     Click="NavSettings_Click"
+                                     Style="{StaticResource DefaultRadioButtonStyle}" />
+                    </StackPanel>
+
+                    <StackPanel DockPanel.Dock="Bottom">
+                        <ui:InfoBar Title="未检测到游戏目录"
+                                    Message="请前往设置指定 SC2 路径"
+                                    Severity="Warning"
+                                    IsOpen="True"
+                                    IsClosable="False"
+                                    Margin="0,0,0,10"
+                                    Visibility="{Binding IsSc2PathValid, Converter={StaticResource InvBoolToVis}}" />
+
+                        <ui:Button Content="启动星际争霸 II"
+                                   Appearance="Primary"
+                                   HorizontalAlignment="Stretch"
+                                   Icon="{ui:SymbolIcon Play24}"
+                                   Command="{Binding LaunchGameCommand}" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Main Content Area -->
+            <Grid Grid.Column="2">
+                <!-- Page 0: Overview -->
+                <ScrollViewer Visibility="{Binding SelectedNavIndex, Converter={StaticResource IndexEqVis}, ConverterParameter=0}"
+                              VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="当前激活战役"
+                                   FontSize="22"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,4" />
+                        <TextBlock Text="支持自由之翼、虫群之心、虚空之遗、诺娃隐秘行动独立切换；兼容 CCM 与非 CCM 战役包。"
+                                   Opacity="0.7"
+                                   Margin="0,0,0,16" />
+
+                        <ItemsControl ItemsSource="{Binding ActiveCards}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="2" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="0,0,12,12"
+                                            Padding="18"
+                                            CornerRadius="10"
+                                            Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                            BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,10">
+                                                <TextBlock Text="{Binding CampaignName}"
+                                                           FontSize="16"
+                                                           FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" />
+                                                <Border DockPanel.Dock="Right"
+                                                        HorizontalAlignment="Right"
+                                                        Padding="8,3"
+                                                        CornerRadius="6"
+                                                        Background="{ui:ThemeResource SubtleFillColorSecondaryBrush}">
+                                                    <TextBlock Text="{Binding FormatBadge}"
+                                                               FontSize="12"
+                                                               FontWeight="Medium" />
+                                                </Border>
+                                            </DockPanel>
+
+                                            <TextBlock Text="{Binding Title}"
+                                                       FontSize="19"
+                                                       FontWeight="Bold"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Margin="0,0,0,6" />
+
+                                            <StackPanel Orientation="Horizontal" Opacity="0.75" Margin="0,0,0,16">
+                                                <TextBlock Text="作者: " FontSize="13" />
+                                                <TextBlock Text="{Binding Author}" FontSize="13" Margin="0,0,14,0" />
+                                                <TextBlock Text="版本: " FontSize="13" />
+                                                <TextBlock Text="{Binding Version}" FontSize="13" />
+                                            </StackPanel>
+
+                                            <StackPanel Orientation="Horizontal">
+                                                <ui:Button Content="选择战役"
+                                                           Appearance="Primary"
+                                                           Icon="{ui:SymbolIcon FolderOpen24}"
+                                                           Margin="0,0,8,0"
+                                                           Command="{Binding DataContext.FilterByCampaignCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                           CommandParameter="{Binding Campaign}" />
+                                                <ui:Button Content="还原原版"
+                                                           Appearance="Secondary"
+                                                           Icon="{ui:SymbolIcon ArrowReset24}"
+                                                           IsEnabled="{Binding IsCustom}"
+                                                           Command="{Binding DataContext.RestoreCampaignCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                           CommandParameter="{Binding Campaign}" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <Border Margin="0,4,12,0"
+                                Padding="14"
+                                CornerRadius="8"
+                                Background="{ui:ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <TextBlock Text="提示：你可以直接将新的战役 .zip 压缩包拖入本窗口，即可自动导入到战役库目录。"
+                                       Opacity="0.8" />
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Page 1: Campaign Library -->
+                <Grid Visibility="{Binding SelectedNavIndex, Converter={StaticResource IndexEqVis}, ConverterParameter=1}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Filter Toolbar -->
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="165" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="125" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <ui:TextBox Grid.Column="0"
+                                    PlaceholderText="搜索战役名称、作者或文件名..."
+                                    Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}" />
+
+                        <ComboBox Grid.Column="2" SelectedIndex="{Binding CampaignFilterIndex}">
+                            <ComboBoxItem Content="全部战役" />
+                            <ComboBoxItem Content="自由之翼 (WoL)" />
+                            <ComboBoxItem Content="虫群之心 (HotS)" />
+                            <ComboBoxItem Content="虚空之遗 (LotV)" />
+                            <ComboBoxItem Content="诺娃隐秘行动 (NCO)" />
+                            <ComboBoxItem Content="未分类" />
+                        </ComboBox>
+
+                        <ComboBox Grid.Column="4" SelectedIndex="{Binding FormatFilterIndex}">
+                            <ComboBoxItem Content="全部格式" />
+                            <ComboBoxItem Content="仅 CCM 包" />
+                            <ComboBoxItem Content="仅非 CCM 包" />
+                        </ComboBox>
+
+                        <ui:Button Grid.Column="6"
+                                   Content="刷新"
+                                   Icon="{ui:SymbolIcon ArrowSync24}"
+                                   Command="{Binding ScanLibraryCommand}" />
+                    </Grid>
+
+                    <!-- Split List & Details -->
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="330" />
+                        </Grid.ColumnDefinitions>
+
+                        <ListBox Grid.Column="0"
+                                 ItemsSource="{Binding FilteredPackages}"
+                                 SelectedItem="{Binding SelectedPackage}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Padding="10,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Grid.Column="0">
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                    <TextBlock Text="{Binding Title}"
+                                                               FontSize="15"
+                                                               FontWeight="SemiBold"
+                                                               Margin="0,0,8,0" />
+                                                    <Border Padding="6,1"
+                                                            CornerRadius="4"
+                                                            Background="{ui:ThemeResource SubtleFillColorSecondaryBrush}">
+                                                        <TextBlock Text="{Binding FormatBadge}" FontSize="11" />
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <StackPanel Orientation="Horizontal" Opacity="0.7">
+                                                    <TextBlock Text="{Binding Campaign, Converter={StaticResource CampaignDisplay}}" FontSize="12" Margin="0,0,12,0" />
+                                                    <TextBlock Text="{Binding MapCount, StringFormat={}{0} 张地图}" FontSize="12" Margin="0,0,12,0" />
+                                                    <TextBlock Text="{Binding SizeBytes, Converter={StaticResource FileSize}}" FontSize="12" />
+                                                </StackPanel>
+                                            </StackPanel>
+
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding Version}"
+                                                       VerticalAlignment="Center"
+                                                       Opacity="0.65"
+                                                       FontSize="12" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <!-- Right Details Panel -->
+                        <Border Grid.Column="2"
+                                Padding="16"
+                                CornerRadius="10"
+                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                Visibility="{Binding SelectedPackage, Converter={StaticResource NullToVis}}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding SelectedPackage.Title}"
+                                               FontSize="18"
+                                               FontWeight="Bold"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,0,4" />
+                                    <TextBlock Text="{Binding SelectedPackage.SourcePath}"
+                                               FontSize="11"
+                                               Opacity="0.55"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,0,12" />
+
+                                    <ui:Button Content="激活此战役"
+                                               Appearance="Primary"
+                                               HorizontalAlignment="Stretch"
+                                               Icon="{ui:SymbolIcon Checkmark24}"
+                                               Margin="0,0,0,8"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               Command="{Binding InstallPackageCommand}"
+                                               CommandParameter="{Binding SelectedPackage}" />
+
+                                    <ui:Button Content="打开文件所在位置"
+                                               Appearance="Secondary"
+                                               HorizontalAlignment="Stretch"
+                                               Icon="{ui:SymbolIcon Folder24}"
+                                               Margin="0,0,0,16"
+                                               Command="{Binding OpenPackageLocationCommand}" />
+
+                                    <TextBlock Text="自定义显示信息（不修改原压缩包）"
+                                               FontSize="13"
+                                               FontWeight="SemiBold"
+                                               Margin="0,0,0,8" />
+
+                                    <TextBlock Text="名称" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
+                                    <ui:TextBox Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+
+                                    <TextBlock Text="所属战役" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
+                                    <ComboBox SelectedIndex="{Binding EditCampaignIndex}" Margin="0,0,0,8">
+                                        <ComboBoxItem Content="未分类" />
+                                        <ComboBoxItem Content="自由之翼 (WoL)" />
+                                        <ComboBoxItem Content="虫群之心 (HotS)" />
+                                        <ComboBoxItem Content="虚空之遗 (LotV)" />
+                                        <ComboBoxItem Content="诺娃隐秘行动 (NCO)" />
+                                    </ComboBox>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="90" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="作者" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
+                                            <ui:TextBox Text="{Binding EditAuthor, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="版本" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
+                                            <ui:TextBox Text="{Binding EditVersion, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <TextBlock Text="备注" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
+                                    <ui:TextBox Text="{Binding EditDescription, UpdateSourceTrigger=PropertyChanged}"
+                                                AcceptsReturn="True"
+                                                TextWrapping="Wrap"
+                                                MinHeight="64"
+                                                Margin="0,0,0,10" />
+
+                                    <ui:Button Content="保存自定义信息"
+                                               HorizontalAlignment="Stretch"
+                                               Icon="{ui:SymbolIcon Save24}"
+                                               Command="{Binding SavePackageMetadataCommand}" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- Page 2: Settings & Logs -->
+                <Grid Visibility="{Binding SelectedNavIndex, Converter={StaticResource IndexEqVis}, ConverterParameter=2}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                        <TextBlock Text="游戏与战役库设置"
+                                   FontSize="20"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,12" />
+
+                        <!-- SC2 Directory -->
+                        <Border Padding="14"
+                                Margin="0,0,0,10"
+                                CornerRadius="8"
+                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="《星际争霸 II》根目录" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                    <TextBlock Text="{Binding Sc2Path}" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <ui:Button Grid.Column="1"
+                                           Content="浏览..."
+                                           VerticalAlignment="Center"
+                                           Click="BrowseSc2Path_Click" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Library Directories -->
+                        <Border Padding="14"
+                                Margin="0,0,0,10"
+                                CornerRadius="8"
+                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <TextBlock Text="战役库扫描目录（不会修改或删除原压缩包）"
+                                               FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <ui:Button DockPanel.Dock="Right"
+                                               HorizontalAlignment="Right"
+                                               Content="添加目录..."
+                                               Icon="{ui:SymbolIcon Add24}"
+                                               Click="AddLibraryPath_Click" />
+                                </DockPanel>
+
+                                <ItemsControl ItemsSource="{Binding LibraryPaths}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="0,3">
+                                                <ui:Button DockPanel.Dock="Right"
+                                                           Content="移除"
+                                                           Appearance="Secondary"
+                                                           Padding="10,4"
+                                                           Command="{Binding DataContext.RemoveLibraryPathCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                           CommandParameter="{Binding}" />
+                                                <TextBlock Text="{Binding}" VerticalAlignment="Center" Opacity="0.85" />
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Theme Switch -->
+                        <Border Padding="14"
+                                CornerRadius="8"
+                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <DockPanel>
+                                <TextBlock Text="深色模式" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ui:ToggleSwitch DockPanel.Dock="Right"
+                                                 HorizontalAlignment="Right"
+                                                 IsChecked="{Binding IsDarkTheme}" />
+                            </DockPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Activity Log -->
+                    <Border Grid.Row="1"
+                            Padding="14"
+                            CornerRadius="8"
+                            Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top"
+                                       Text="操作日志"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,8" />
+                            <ListBox ItemsSource="{Binding Logs}" FontFamily="Consolas" FontSize="12" />
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <!-- Bottom Status Bar -->
+        <Border Grid.Row="2"
+                Padding="16,8"
+                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="220" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0"
+                           Text="{Binding StatusMessage}"
+                           VerticalAlignment="Center"
+                           Opacity="0.85" />
+                <ProgressBar Grid.Column="1"
+                             Height="6"
+                             Minimum="0"
+                             Maximum="100"
+                             Value="{Binding ProgressPercentage}"
+                             Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
+            </Grid>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

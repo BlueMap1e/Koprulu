@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Koprulu.App/Koprulu.App.csproj" />
+  <Project Path="Koprulu.Core/Koprulu.Core.csproj" />
+  <Project Path="Koprulu.Tests/Koprulu.Tests.csproj" />
+</Solution>

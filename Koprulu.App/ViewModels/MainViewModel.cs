@@ -1,0 +1,473 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Koprulu.Core.Models;
+using Koprulu.Core.Services;
+using Wpf.Ui.Appearance;
+
+namespace Koprulu.App.ViewModels;
+
+public sealed partial class ActiveCampaignCardViewModel : ObservableObject
+{
+    public CampaignType Campaign { get; }
+    public string CampaignName => Campaign.ToDisplayName();
+    public string ShortCode => Campaign.ToShortCode();
+
+    [ObservableProperty] private string _title = "暴雪原版战役";
+    [ObservableProperty] private string _author = "Blizzard";
+    [ObservableProperty] private string _version = "-";
+    [ObservableProperty] private string _formatBadge = "原版";
+    [ObservableProperty] private bool _isCustom;
+
+    public ActiveCampaignCardViewModel(CampaignType campaign)
+    {
+        Campaign = campaign;
+    }
+
+    public void UpdateFrom(ActiveCampaignInfo info)
+    {
+        Title = info.Title;
+        Author = info.Author;
+        Version = info.Version;
+        FormatBadge = info.FormatBadge;
+        IsCustom = info.IsCustom;
+    }
+}
+
+public sealed partial class MainViewModel : ObservableObject
+{
+    private readonly SettingsService _settingsService = new();
+    private readonly PackageScanner _scanner = new();
+    private readonly CampaignInstaller _installer = new();
+
+    private AppSettings _settings = new();
+    private Dictionary<CampaignType, ActiveCampaignInfo> _activeState = new();
+    private List<CampaignPackage> _allPackages = [];
+
+    [ObservableProperty] private int _selectedNavIndex;
+    [ObservableProperty] private string _sc2Path = string.Empty;
+    [ObservableProperty] private bool _isSc2PathValid;
+    [ObservableProperty] private bool _isDarkTheme = true;
+
+    [ObservableProperty] private bool _isBusy;
+    [ObservableProperty] private double _progressPercentage;
+    [ObservableProperty] private string _statusMessage = "就绪";
+
+    [ObservableProperty] private string _searchQuery = string.Empty;
+    [ObservableProperty] private int _campaignFilterIndex; // 0=All, 1=WoL, 2=HotS, 3=LotV, 4=NCO, 5=Unknown
+    [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM
+
+    [ObservableProperty] private CampaignPackage? _selectedPackage;
+    [ObservableProperty] private string _editTitle = string.Empty;
+    [ObservableProperty] private string _editAuthor = string.Empty;
+    [ObservableProperty] private string _editVersion = string.Empty;
+    [ObservableProperty] private string _editDescription = string.Empty;
+    [ObservableProperty] private int _editCampaignIndex;
+
+    public ObservableCollection<ActiveCampaignCardViewModel> ActiveCards { get; } =
+    [
+        new(CampaignType.WoL),
+        new(CampaignType.HotS),
+        new(CampaignType.LotV),
+        new(CampaignType.NCO)
+    ];
+
+    public ObservableCollection<CampaignPackage> FilteredPackages { get; } = [];
+    public ObservableCollection<string> LibraryPaths { get; } = [];
+    public ObservableCollection<string> Logs { get; } = [];
+
+    public MainViewModel()
+    {
+        LoadConfiguration();
+    }
+
+    private void LoadConfiguration()
+    {
+        _settings = _settingsService.LoadSettings();
+        _activeState = _settingsService.LoadActiveState();
+
+        IsDarkTheme = _settings.DarkTheme;
+        ApplyTheme(IsDarkTheme);
+
+        if (string.IsNullOrWhiteSpace(_settings.StarCraft2Path) ||
+            !StarCraftLocator.IsValidStarCraftDirectory(_settings.StarCraft2Path))
+        {
+            var detected = StarCraftLocator.AutoDetectStarCraftDirectory();
+            if (!string.IsNullOrEmpty(detected))
+            {
+                _settings.StarCraft2Path = detected;
+                AppendLog($"已自动定位《星际争霸 II》目录: {detected}");
+            }
+        }
+
+        Sc2Path = _settings.StarCraft2Path;
+        IsSc2PathValid = StarCraftLocator.IsValidStarCraftDirectory(Sc2Path);
+
+        if (_settings.LibraryPaths.Count == 0)
+        {
+            var detectedLibs = StarCraftLocator.AutoDetectLibraryPaths(Sc2Path);
+            foreach (var lib in detectedLibs)
+            {
+                _settings.LibraryPaths.Add(lib);
+                AppendLog($"已自动添加战役库目录: {lib}");
+            }
+        }
+
+        LibraryPaths.Clear();
+        foreach (var path in _settings.LibraryPaths)
+        {
+            LibraryPaths.Add(path);
+        }
+
+        _settingsService.SaveSettings(_settings);
+        RefreshActiveState();
+    }
+
+    public async Task InitializeAsync()
+    {
+        await ScanLibraryAsync();
+    }
+
+    partial void OnIsDarkThemeChanged(bool value)
+    {
+        _settings.DarkTheme = value;
+        _settingsService.SaveSettings(_settings);
+        ApplyTheme(value);
+    }
+
+    partial void OnSearchQueryChanged(string value) => ApplyFilters();
+    partial void OnCampaignFilterIndexChanged(int value) => ApplyFilters();
+    partial void OnFormatFilterIndexChanged(int value) => ApplyFilters();
+
+    partial void OnSelectedPackageChanged(CampaignPackage? value)
+    {
+        if (value == null) return;
+        EditTitle = value.Title;
+        EditAuthor = value.Author;
+        EditVersion = value.Version;
+        EditDescription = value.Description;
+        EditCampaignIndex = (int)value.Campaign;
+    }
+
+    private static void ApplyTheme(bool dark)
+    {
+        ApplicationThemeManager.Apply(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+    }
+
+    public void RefreshActiveState()
+    {
+        if (!IsSc2PathValid) return;
+
+        _activeState = CampaignInstaller.DetectActiveCampaigns(Sc2Path, _activeState);
+        _settingsService.SaveActiveState(_activeState);
+
+        foreach (var card in ActiveCards)
+        {
+            if (_activeState.TryGetValue(card.Campaign, out var info))
+            {
+                card.UpdateFrom(info);
+            }
+        }
+    }
+
+    [RelayCommand]
+    public async Task ScanLibraryAsync()
+    {
+        if (IsBusy) return;
+
+        IsBusy = true;
+        ProgressPercentage = 0;
+        StatusMessage = "正在扫描战役库...";
+        try
+        {
+            _allPackages = await _scanner.ScanAsync(LibraryPaths, _settings.Overrides);
+            ApplyFilters();
+            StatusMessage = $"扫描完成，共发现 {_allPackages.Count} 个战役包";
+            AppendLog(StatusMessage);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"扫描失败: {ex.Message}";
+            AppendLog($"错误: {ex.Message}");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void ApplyFilters()
+    {
+        var query = SearchQuery.Trim();
+        var filtered = _allPackages.Where(p =>
+        {
+            if (!string.IsNullOrEmpty(query))
+            {
+                bool match = p.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                             || p.Author.Contains(query, StringComparison.OrdinalIgnoreCase)
+                             || Path.GetFileName(p.SourcePath).Contains(query, StringComparison.OrdinalIgnoreCase);
+                if (!match) return false;
+            }
+
+            if (CampaignFilterIndex > 0)
+            {
+                var target = CampaignFilterIndex switch
+                {
+                    1 => CampaignType.WoL,
+                    2 => CampaignType.HotS,
+                    3 => CampaignType.LotV,
+                    4 => CampaignType.NCO,
+                    _ => CampaignType.Unknown
+                };
+                if (p.Campaign != target) return false;
+            }
+
+            if (FormatFilterIndex == 1 && p.Format != PackageFormat.Ccm) return false;
+            if (FormatFilterIndex == 2 && p.Format != PackageFormat.Standard) return false;
+
+            return true;
+        }).ToList();
+
+        var previousId = SelectedPackage?.Id;
+        FilteredPackages.Clear();
+        foreach (var pkg in filtered)
+        {
+            FilteredPackages.Add(pkg);
+        }
+
+        SelectedPackage = FilteredPackages.FirstOrDefault(p => p.Id == previousId)
+                          ?? FilteredPackages.FirstOrDefault();
+    }
+
+    [RelayCommand]
+    private async Task InstallPackageAsync(CampaignPackage? package)
+    {
+        var target = package ?? SelectedPackage;
+        if (target == null || IsBusy) return;
+
+        if (!IsSc2PathValid)
+        {
+            MessageBox.Show("请先在“设置”中指定有效的《星际争霸 II》目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Warning);
+            SelectedNavIndex = 2;
+            return;
+        }
+
+        if (target.Campaign == CampaignType.Unknown)
+        {
+            MessageBox.Show("该战役包尚未识别出所属战役（自由之翼/虫群之心/虚空之遗/诺娃），请先在右侧编辑面板指定分类并保存。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        if (StarCraftLocator.IsStarCraftRunning())
+        {
+            var confirm = MessageBox.Show(
+                "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？",
+                "游戏正在运行",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes) return;
+        }
+
+        IsBusy = true;
+        ProgressPercentage = 0;
+        var progress = new Progress<InstallProgress>(p =>
+        {
+            ProgressPercentage = p.Percentage;
+            StatusMessage = p.Message;
+        });
+
+        try
+        {
+            var activeInfo = await _installer.InstallAsync(target, Sc2Path, progress);
+            _activeState[target.Campaign] = activeInfo;
+            _settingsService.SaveActiveState(_activeState);
+            RefreshActiveState();
+            AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({target.FormatBadge})");
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"安装失败: {ex.Message}";
+            AppendLog($"安装失败: {ex.Message}");
+            MessageBox.Show(ex.Message, "安装失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task RestoreCampaignAsync(CampaignType campaign)
+    {
+        if (IsBusy || !IsSc2PathValid) return;
+
+        if (StarCraftLocator.IsStarCraftRunning())
+        {
+            MessageBox.Show("请先关闭《星际争霸 II》再还原原版战役。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        IsBusy = true;
+        ProgressPercentage = 0;
+        var progress = new Progress<InstallProgress>(p =>
+        {
+            ProgressPercentage = p.Percentage;
+            StatusMessage = p.Message;
+        });
+
+        try
+        {
+            var info = await _installer.RestoreDefaultAsync(campaign, Sc2Path, progress);
+            _activeState[campaign] = info;
+            _settingsService.SaveActiveState(_activeState);
+            RefreshActiveState();
+            AppendLog($"已将 {campaign.ToDisplayName()} 还原为暴雪原版");
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"还原失败: {ex.Message}";
+            AppendLog($"还原失败: {ex.Message}");
+            MessageBox.Show(ex.Message, "还原失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private void FilterByCampaign(CampaignType campaign)
+    {
+        CampaignFilterIndex = (int)campaign;
+        SelectedNavIndex = 1;
+    }
+
+    [RelayCommand]
+    private void SavePackageMetadata()
+    {
+        if (SelectedPackage == null) return;
+
+        var ov = new PackageOverride
+        {
+            Title = EditTitle.Trim(),
+            Author = EditAuthor.Trim(),
+            Version = EditVersion.Trim(),
+            Description = EditDescription.Trim(),
+            Campaign = (CampaignType)EditCampaignIndex
+        };
+
+        _settings.Overrides[SelectedPackage.Id] = ov;
+        _settingsService.SaveSettings(_settings);
+
+        SelectedPackage.Title = string.IsNullOrEmpty(ov.Title) ? SelectedPackage.Title : ov.Title;
+        SelectedPackage.Author = string.IsNullOrEmpty(ov.Author) ? SelectedPackage.Author : ov.Author;
+        SelectedPackage.Version = string.IsNullOrEmpty(ov.Version) ? SelectedPackage.Version : ov.Version;
+        SelectedPackage.Description = ov.Description ?? string.Empty;
+        if (ov.Campaign.HasValue && ov.Campaign.Value != CampaignType.Unknown)
+            SelectedPackage.Campaign = ov.Campaign.Value;
+
+        ApplyFilters();
+        StatusMessage = $"已保存 {SelectedPackage.Title} 的自定义信息";
+        AppendLog(StatusMessage);
+    }
+
+    [RelayCommand]
+    private void OpenPackageLocation()
+    {
+        if (SelectedPackage == null || !File.Exists(SelectedPackage.SourcePath) && !Directory.Exists(SelectedPackage.SourcePath))
+            return;
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            Arguments = $"/select,\"{SelectedPackage.SourcePath}\"",
+            UseShellExecute = true
+        });
+    }
+
+    [RelayCommand]
+    private void LaunchGame()
+    {
+        if (!IsSc2PathValid)
+        {
+            MessageBox.Show("请先设置有效的《星际争霸 II》目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        StarCraftLocator.LaunchGame(Sc2Path);
+        AppendLog("已启动《星际争霸 II》");
+    }
+
+    public void SetSc2Path(string path)
+    {
+        if (!StarCraftLocator.IsValidStarCraftDirectory(path))
+        {
+            MessageBox.Show("所选目录中未找到 StarCraft II.exe，请重新选择。", "无效目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        Sc2Path = path;
+        IsSc2PathValid = true;
+        _settings.StarCraft2Path = path;
+        _settingsService.SaveSettings(_settings);
+        RefreshActiveState();
+        AppendLog($"已更新游戏目录: {path}");
+    }
+
+    public async Task AddLibraryPathAsync(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath)) return;
+        if (LibraryPaths.Any(p => p.Equals(folderPath, StringComparison.OrdinalIgnoreCase))) return;
+
+        LibraryPaths.Add(folderPath);
+        _settings.LibraryPaths = [.. LibraryPaths];
+        _settingsService.SaveSettings(_settings);
+        AppendLog($"已添加战役库目录: {folderPath}");
+        await ScanLibraryAsync();
+    }
+
+    [RelayCommand]
+    private async Task RemoveLibraryPathAsync(string? folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        LibraryPaths.Remove(folderPath);
+        _settings.LibraryPaths = [.. LibraryPaths];
+        _settingsService.SaveSettings(_settings);
+        AppendLog($"已移除战役库目录: {folderPath}");
+        await ScanLibraryAsync();
+    }
+
+    public async Task ImportDroppedFilesAsync(string[] paths)
+    {
+        var zips = paths.Where(p => p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(p)).ToList();
+        if (zips.Count == 0) return;
+
+        var targetLib = LibraryPaths.FirstOrDefault();
+        if (string.IsNullOrEmpty(targetLib) || !Directory.Exists(targetLib))
+        {
+            MessageBox.Show("请先在“设置”中添加至少一个战役库目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        foreach (var zip in zips)
+        {
+            var dest = Path.Combine(targetLib, Path.GetFileName(zip));
+            if (!zip.Equals(dest, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(zip, dest, overwrite: true);
+                AppendLog($"已导入压缩包到战役库: {Path.GetFileName(zip)}");
+            }
+        }
+
+        await ScanLibraryAsync();
+    }
+
+    private void AppendLog(string message)
+    {
+        var line = $"[{DateTime.Now:HH:mm:ss}] {message}";
+        Application.Current?.Dispatcher.Invoke(() => Logs.Insert(0, line));
+    }
+}

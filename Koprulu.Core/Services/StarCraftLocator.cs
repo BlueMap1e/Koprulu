@@ -1,0 +1,118 @@
+using System.Diagnostics;
+using Microsoft.Win32;
+
+namespace Koprulu.Core.Services;
+
+public static class StarCraftLocator
+{
+    private static readonly string[] CommonPaths =
+    [
+        @"C:\Program Files (x86)\StarCraft II",
+        @"C:\Program Files\StarCraft II",
+        @"D:\StarCraft II",
+        @"E:\StarCraft II",
+        @"E:\Battle.net\StarCraft II",
+        @"D:\Battle.net\StarCraft II"
+    ];
+
+    public static bool IsValidStarCraftDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            return false;
+
+        return File.Exists(Path.Combine(path, "StarCraft II.exe"));
+    }
+
+    public static string? AutoDetectStarCraftDirectory()
+    {
+        // 1. Check Blizzard.SC2Save registry key (same strategy as SC2CCM)
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"Software\Classes\Blizzard.SC2Save\shell\open\command");
+            var raw = key?.GetValue(null)?.ToString();
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                var cleaned = raw.Replace(" \"%1\"", "").Trim('"');
+                var supportDir = Path.GetDirectoryName(cleaned);
+                var rootDir = supportDir != null ? Path.GetDirectoryName(supportDir) : null;
+                if (IsValidStarCraftDirectory(rootDir))
+                    return rootDir;
+            }
+        }
+        catch
+        {
+            // Ignore registry access failures
+        }
+
+        // 2. Check SC2CCM legacy config if present
+        try
+        {
+            var ccmConfig = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                @"SC2CCM\SC2CCM.txt");
+            if (File.Exists(ccmConfig))
+            {
+                var exePath = File.ReadLines(ccmConfig).FirstOrDefault()?.Trim();
+                var dir = !string.IsNullOrEmpty(exePath) ? Path.GetDirectoryName(exePath) : null;
+                if (IsValidStarCraftDirectory(dir))
+                    return dir;
+            }
+        }
+        catch
+        {
+            // Ignore
+        }
+
+        // 3. Probe common installation paths
+        foreach (var candidate in CommonPaths)
+        {
+            if (IsValidStarCraftDirectory(candidate))
+                return candidate;
+        }
+
+        return null;
+    }
+
+    public static List<string> AutoDetectLibraryPaths(string? sc2RootPath)
+    {
+        var found = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(sc2RootPath))
+        {
+            var parent = Directory.GetParent(sc2RootPath)?.FullName;
+            if (!string.IsNullOrEmpty(parent))
+            {
+                var siblingMods = Path.Combine(parent, "SC2 Campaign Mods");
+                if (Directory.Exists(siblingMods))
+                    found.Add(siblingMods);
+            }
+
+            var customCampaigns = Path.Combine(sc2RootPath, @"Maps\CustomCampaigns");
+            if (Directory.Exists(customCampaigns))
+                found.Add(customCampaigns);
+        }
+
+        return found;
+    }
+
+    public static bool IsStarCraftRunning()
+    {
+        string[] processNames = ["SC2_x64", "SC2", "StarCraft II"];
+        return processNames.Any(name => Process.GetProcessesByName(name).Length > 0);
+    }
+
+    public static bool LaunchGame(string sc2RootPath)
+    {
+        var exe = Path.Combine(sc2RootPath, "StarCraft II.exe");
+        if (!File.Exists(exe))
+            return false;
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = sc2RootPath,
+            UseShellExecute = true
+        });
+        return true;
+    }
+}
