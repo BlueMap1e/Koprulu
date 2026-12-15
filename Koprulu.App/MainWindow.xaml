@@ -492,6 +492,26 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Theme Switch & Mods Cleanup -->
+                        <Border Padding="14"
+                                Margin="0,0,0,10"
+                                CornerRadius="8"
+                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <DockPanel>
+                                <StackPanel>
+                                    <TextBlock Text="整理 Mods 目录（兼容清理旧版 CCM 残留）" FontWeight="SemiBold" Margin="0,0,0,2" />
+                                    <TextBlock Text="将未在当前激活战役中使用的 .SC2Mod 移至 Mods\.disabled（可随时手动恢复）" FontSize="12" Opacity="0.7" />
+                                </StackPanel>
+                                <ui:Button DockPanel.Dock="Right"
+                                           HorizontalAlignment="Right"
+                                           Content="停用未使用 Mod"
+                                           Icon="{ui:SymbolIcon Broom24}"
+                                           Command="{Binding ArchiveUnusedModsCommand}" />
+                            </DockPanel>
+                        </Border>
+
                         <!-- Theme Switch -->
                         <Border Padding="14"
                                 CornerRadius="8"

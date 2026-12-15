@@ -281,11 +281,11 @@ public sealed partial class MainViewModel : ObservableObject
 
         try
         {
-            var activeInfo = await _installer.InstallAsync(target, Sc2Path, progress);
+            var activeInfo = await _installer.InstallAsync(target, Sc2Path, _activeState, progress);
             _activeState[target.Campaign] = activeInfo;
             _settingsService.SaveActiveState(_activeState);
             RefreshActiveState();
-            AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({target.FormatBadge})");
+            AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({target.FormatBadge})，部署 Mod: {activeInfo.InstalledMods.Count} 个");
         }
         catch (Exception ex)
         {
@@ -320,11 +320,11 @@ public sealed partial class MainViewModel : ObservableObject
 
         try
         {
-            var info = await _installer.RestoreDefaultAsync(campaign, Sc2Path, progress);
+            var info = await _installer.RestoreDefaultAsync(campaign, Sc2Path, _activeState, progress);
             _activeState[campaign] = info;
             _settingsService.SaveActiveState(_activeState);
             RefreshActiveState();
-            AppendLog($"已将 {campaign.ToDisplayName()} 还原为暴雪原版");
+            AppendLog($"已将 {campaign.ToDisplayName()} 还原为暴雪原版（未使用的 Mod 已自动退回）");
         }
         catch (Exception ex)
         {
@@ -386,6 +386,39 @@ public sealed partial class MainViewModel : ObservableObject
             Arguments = $"/select,\"{SelectedPackage.SourcePath}\"",
             UseShellExecute = true
         });
+    }
+
+    [RelayCommand]
+    private async Task ArchiveUnusedModsAsync()
+    {
+        if (IsBusy || !IsSc2PathValid) return;
+
+        if (StarCraftLocator.IsStarCraftRunning())
+        {
+            MessageBox.Show("请先关闭《星际争霸 II》再整理 Mods 目录。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        IsBusy = true;
+        StatusMessage = "正在整理 Mods 目录...";
+        try
+        {
+            int count = await Task.Run(() => CampaignInstaller.ArchiveUnusedMods(Sc2Path, _activeState));
+            StatusMessage = count > 0
+                ? $"已将 {count} 个未使用的 .SC2Mod 移至 Mods\\.disabled"
+                : "Mods 目录很干净，没有需要停用的旧 Mod";
+            AppendLog(StatusMessage);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"整理失败: {ex.Message}";
+            AppendLog($"整理 Mods 失败: {ex.Message}");
+            MessageBox.Show(ex.Message, "整理失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]

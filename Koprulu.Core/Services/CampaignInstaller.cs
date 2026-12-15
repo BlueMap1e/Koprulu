@@ -40,6 +40,14 @@ public sealed class CampaignInstaller
         string sc2RootPath,
         IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default)
+        => await InstallAsync(package, sc2RootPath, null, progress, ct);
+
+    public async Task<ActiveCampaignInfo> InstallAsync(
+        CampaignPackage package,
+        string sc2RootPath,
+        IReadOnlyDictionary<CampaignType, ActiveCampaignInfo>? currentActiveState,
+        IProgress<InstallProgress>? progress = null,
+        CancellationToken ct = default)
     {
         if (package.Campaign == CampaignType.Unknown)
             throw new InvalidOperationException("无法确定该战役包的所属战役，请先在战役库中指定战役分类。");
@@ -55,14 +63,11 @@ public sealed class CampaignInstaller
             progress?.Report(new InstallProgress { Percentage = 15, Message = $"正在清理 {package.Campaign.ToDisplayName()} 旧战役文件..." });
             ClearCampaignFolder(package.Campaign, sc2RootPath, clearPrologue: package.HasLotvPrologue);
 
-            if (package.IsDirectory)
-            {
-                InstallFromDirectory(package, sc2RootPath, progress, ct);
-            }
-            else
-            {
-                InstallFromZip(package, sc2RootPath, progress, ct);
-            }
+            List<string> installedMods = package.IsDirectory
+                ? InstallFromDirectory(package, sc2RootPath, progress, ct)
+                : InstallFromZip(package, sc2RootPath, progress, ct);
+
+            CleanupUnusedCampaignMods(package.Campaign, sc2RootPath, currentActiveState, installedMods, progress);
 
             progress?.Report(new InstallProgress { Percentage = 100, Message = $"已激活: {package.Title}" });
 
@@ -74,7 +79,8 @@ public sealed class CampaignInstaller
                 Version = package.Version,
                 FormatBadge = package.FormatBadge,
                 SourcePath = package.SourcePath,
-                ActivatedAt = DateTime.Now
+                ActivatedAt = DateTime.Now,
+                InstalledMods = installedMods
             };
         }, ct);
     }
@@ -82,6 +88,14 @@ public sealed class CampaignInstaller
     public async Task<ActiveCampaignInfo> RestoreDefaultAsync(
         CampaignType campaign,
         string sc2RootPath,
+        IProgress<InstallProgress>? progress = null,
+        CancellationToken ct = default)
+        => await RestoreDefaultAsync(campaign, sc2RootPath, null, progress, ct);
+
+    public async Task<ActiveCampaignInfo> RestoreDefaultAsync(
+        CampaignType campaign,
+        string sc2RootPath,
+        IReadOnlyDictionary<CampaignType, ActiveCampaignInfo>? currentActiveState,
         IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default)
     {
@@ -94,6 +108,8 @@ public sealed class CampaignInstaller
             EnsureGameDirectories(sc2RootPath);
             ClearCampaignFolder(campaign, sc2RootPath, clearPrologue: campaign == CampaignType.LotV);
 
+            CleanupUnusedCampaignMods(campaign, sc2RootPath, currentActiveState, [], progress);
+
             progress?.Report(new InstallProgress { Percentage = 100, Message = $"{campaign.ToDisplayName()} 已还原为暴雪原版" });
 
             return new ActiveCampaignInfo
@@ -104,9 +120,100 @@ public sealed class CampaignInstaller
                 Version = "-",
                 FormatBadge = "原版",
                 SourcePath = null,
-                ActivatedAt = DateTime.Now
+                ActivatedAt = DateTime.Now,
+                InstalledMods = []
             };
         }, ct);
+    }
+
+    /// <summary>
+    /// Moves any .SC2Mod in StarCraft II\Mods\ that is not tracked as needed by currently active campaigns
+    /// into StarCraft II\Mods\.disabled\ so StarCraft II won't load unused legacy mods.
+    /// </summary>
+    public static int ArchiveUnusedMods(
+        string sc2RootPath,
+        IReadOnlyDictionary<CampaignType, ActiveCampaignInfo> currentActiveState)
+    {
+        var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        if (!Directory.Exists(modsRoot))
+            return 0;
+
+        var activeMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var info in currentActiveState.Values)
+        {
+            foreach (var mod in info.InstalledMods)
+                activeMods.Add(mod);
+        }
+
+        var disabledDir = Path.Combine(modsRoot, ".disabled");
+        int movedCount = 0;
+
+        foreach (var file in Directory.EnumerateFiles(modsRoot, "*.SC2Mod", SearchOption.TopDirectoryOnly).ToList())
+        {
+            var name = Path.GetFileName(file);
+            if (activeMods.Contains(name)) continue;
+
+            Directory.CreateDirectory(disabledDir);
+            var dest = Path.Combine(disabledDir, name);
+            if (File.Exists(dest)) DeleteFileSafe(dest);
+            File.Move(file, dest);
+            movedCount++;
+        }
+
+        foreach (var dir in Directory.EnumerateDirectories(modsRoot, "*.SC2Mod", SearchOption.TopDirectoryOnly).ToList())
+        {
+            var name = Path.GetFileName(dir);
+            if (activeMods.Contains(name)) continue;
+
+            Directory.CreateDirectory(disabledDir);
+            var dest = Path.Combine(disabledDir, name);
+            if (Directory.Exists(dest)) DeleteDirectorySafe(dest);
+            Directory.Move(dir, dest);
+            movedCount++;
+        }
+
+        return movedCount;
+    }
+
+    private static void CleanupUnusedCampaignMods(
+        CampaignType targetCampaign,
+        string sc2RootPath,
+        IReadOnlyDictionary<CampaignType, ActiveCampaignInfo>? currentActiveState,
+        IReadOnlyCollection<string> newlyInstalledMods,
+        IProgress<InstallProgress>? progress)
+    {
+        if (currentActiveState == null ||
+            !currentActiveState.TryGetValue(targetCampaign, out var previousInfo) ||
+            previousInfo.InstalledMods.Count == 0)
+        {
+            return;
+        }
+
+        var modsToKeep = new HashSet<string>(newlyInstalledMods, StringComparer.OrdinalIgnoreCase);
+        foreach (var (camp, info) in currentActiveState)
+        {
+            if (camp == targetCampaign) continue;
+            foreach (var mod in info.InstalledMods)
+                modsToKeep.Add(mod);
+        }
+
+        var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        foreach (var oldMod in previousInfo.InstalledMods)
+        {
+            if (modsToKeep.Contains(oldMod)) continue;
+
+            var modPath = Path.Combine(modsRoot, oldMod);
+            if (File.Exists(modPath))
+            {
+                DeleteFileSafe(modPath);
+                progress?.Report(new InstallProgress { Percentage = 96, Message = $"已退回未使用 Mod: {oldMod}" });
+            }
+            else if (Directory.Exists(modPath))
+            {
+                DeleteDirectorySafe(modPath);
+                progress?.Report(new InstallProgress { Percentage = 96, Message = $"已退回未使用 Mod: {oldMod}" });
+            }
+        }
     }
 
     public static Dictionary<CampaignType, ActiveCampaignInfo> DetectActiveCampaigns(
@@ -128,6 +235,7 @@ public sealed class CampaignInstaller
                 {
                     info.SourcePath = saved.SourcePath;
                     info.ActivatedAt = saved.ActivatedAt;
+                    info.InstalledMods = saved.InstalledMods;
                 }
                 result[campaign] = info;
                 continue;
@@ -260,7 +368,7 @@ public sealed class CampaignInstaller
         }
     }
 
-    private static void InstallFromZip(
+    private static List<string> InstallFromZip(
         CampaignPackage package,
         string sc2RootPath,
         IProgress<InstallProgress>? progress,
@@ -270,7 +378,7 @@ public sealed class CampaignInstaller
         using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
 
         var fileEntries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
-        if (fileEntries.Count == 0) return;
+        if (fileEntries.Count == 0) return [];
 
         var modsRoot = Path.Combine(sc2RootPath, "Mods");
         var campaignRoot = Path.Combine(sc2RootPath, package.Campaign.GetCampaignRelativeFolder());
@@ -365,9 +473,11 @@ public sealed class CampaignInstaller
 
             ExtractEntryOverwrite(entry, destPath);
         }
+
+        return [.. replacedMods.OrderBy(m => m, StringComparer.OrdinalIgnoreCase)];
     }
 
-    private static void InstallFromDirectory(
+    private static List<string> InstallFromDirectory(
         CampaignPackage package,
         string sc2RootPath,
         IProgress<InstallProgress>? progress,
@@ -419,6 +529,8 @@ public sealed class CampaignInstaller
 
             File.Copy(file, destPath, overwrite: true);
         }
+
+        return [.. replacedMods.OrderBy(m => m, StringComparer.OrdinalIgnoreCase)];
     }
 
     private static bool TryExtractSc2ModRelative(string normalizedPath, out string modRelativePath, out string modTopName)

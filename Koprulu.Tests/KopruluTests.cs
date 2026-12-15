@@ -137,6 +137,84 @@ public sealed class KopruluTests : IDisposable
         Assert.Equal(zipPath, packages[0].SourcePath);
     }
 
+    [Fact]
+    public async Task Installer_CleansUpUnusedModsOnSwitchAndRestore_AndArchivesLegacyMods()
+    {
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        var libDir = Path.Combine(_tempRoot, "Library");
+        Directory.CreateDirectory(sc2Dir);
+        Directory.CreateDirectory(libDir);
+        File.WriteAllText(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        CampaignInstaller.EnsureGameDirectories(sc2Dir);
+        // Legacy untracked mod left over from old SC2CCM
+        File.WriteAllText(Path.Combine(sc2Dir, @"Mods\Legacy.SC2Mod"), "legacy");
+
+        static string MakeZip(string path, Dictionary<string, string> entries)
+        {
+            using var s = new FileStream(path, FileMode.Create);
+            using var a = new ZipArchive(s, ZipArchiveMode.Create);
+            foreach (var (k, v) in entries)
+            {
+                using var w = new StreamWriter(a.CreateEntry(k).Open());
+                w.Write(v);
+            }
+            return path;
+        }
+
+        MakeZip(Path.Combine(libDir, "WoL_A.zip"), new()
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "m",
+            ["Mods/ModA.SC2Mod"] = "a",
+            ["Mods/Shared.SC2Mod"] = "shared"
+        });
+        MakeZip(Path.Combine(libDir, "HotS_B.zip"), new()
+        {
+            ["Maps/campaign/swarm/zchar01.SC2Map"] = "m",
+            ["Mods/ModB.SC2Mod"] = "b",
+            ["Mods/Shared.SC2Mod"] = "shared"
+        });
+        MakeZip(Path.Combine(libDir, "WoL_C.zip"), new()
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "m",
+            ["Mods/ModC.SC2Mod"] = "c"
+        });
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+        var wolA = pkgs.Single(p => p.Title == "WoL_A");
+        var hotsB = pkgs.Single(p => p.Title == "HotS_B");
+        var wolC = pkgs.Single(p => p.Title == "WoL_C");
+
+        var installer = new CampaignInstaller();
+        var state = new Dictionary<CampaignType, ActiveCampaignInfo>();
+
+        state[CampaignType.WoL] = await installer.InstallAsync(wolA, sc2Dir, state);
+        state[CampaignType.HotS] = await installer.InstallAsync(hotsB, sc2Dir, state);
+
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\ModA.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\ModB.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\Shared.SC2Mod")));
+
+        // Switch WoL to C: ModA should be removed, Shared must stay because HotS_B still uses it
+        state[CampaignType.WoL] = await installer.InstallAsync(wolC, sc2Dir, state);
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\ModA.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\ModC.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\Shared.SC2Mod")));
+
+        // Restore WoL to default: ModC should be removed, Shared stays for HotS_B
+        state[CampaignType.WoL] = await installer.RestoreDefaultAsync(CampaignType.WoL, sc2Dir, state);
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\ModC.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\Shared.SC2Mod")));
+
+        // Archive legacy untracked mod
+        int archived = CampaignInstaller.ArchiveUnusedMods(sc2Dir, state);
+        Assert.Equal(1, archived);
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\Legacy.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\.disabled\Legacy.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\ModB.SC2Mod")));
+    }
+
     private string CreateZip(string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(_tempRoot, fileName);

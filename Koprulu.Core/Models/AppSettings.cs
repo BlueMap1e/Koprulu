@@ -26,6 +26,7 @@ public sealed class ActiveCampaignInfo
     public string FormatBadge { get; set; } = "原版";
     public string? SourcePath { get; set; }
     public DateTime? ActivatedAt { get; set; }
+    public List<string> InstalledMods { get; set; } = [];
     public bool IsCustom => !string.IsNullOrEmpty(SourcePath) || FormatBadge != "原版";
 }
 
