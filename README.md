@@ -1,4 +1,4 @@
-# Koprulu · 克普鲁战役管理器
+# Koprulu · 科普鲁战役管理器
 
 基于 **.NET 10 + WPF (WPF-UI Fluent Design)** 构建的现代化《星际争霸 II》自定义战役管理器，同时兼容 **CCM 规范战役包** 与 **非 CCM 标准目录结构战役包**。
 
