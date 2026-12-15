@@ -31,4 +31,14 @@ public sealed class CampaignPackage
     public DateTime LastModified { get; init; }
 
     public string FormatBadge => Format == PackageFormat.Ccm ? "CCM" : "非CCM";
+    public string SourceKindLabel => IsDirectory ? "文件夹" : "ZIP";
+    public string DisplaySourcePath
+    {
+        get
+        {
+            var name = Path.GetFileName(SourcePath);
+            var parent = Path.GetFileName(Path.GetDirectoryName(SourcePath));
+            return string.IsNullOrEmpty(parent) ? name : Path.Combine(parent, name);
+        }
+    }
 }

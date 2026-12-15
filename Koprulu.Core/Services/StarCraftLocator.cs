@@ -79,17 +79,6 @@ public static class StarCraftLocator
 
         if (!string.IsNullOrWhiteSpace(sc2RootPath))
         {
-            var parent = Directory.GetParent(sc2RootPath)?.FullName;
-            if (!string.IsNullOrEmpty(parent))
-            {
-                var siblingMods = Path.Combine(parent, "SC2 Campaign Mods");
-                if (Directory.Exists(siblingMods))
-                {
-                    found.Add(siblingMods);
-                    return found;
-                }
-            }
-
             var customCampaigns = Path.Combine(sc2RootPath, @"Maps\CustomCampaigns");
             if (Directory.Exists(customCampaigns))
                 found.Add(customCampaigns);

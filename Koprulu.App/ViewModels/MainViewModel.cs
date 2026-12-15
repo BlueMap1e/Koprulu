@@ -185,7 +185,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             _allPackages = await _scanner.ScanAsync(LibraryPaths, _settings.Overrides);
             ApplyFilters();
-            StatusMessage = $"扫描完成，共发现 {_allPackages.Count} 个战役包";
+            StatusMessage = $"扫描完成，共发现 {_allPackages.Count} 个战役包（扫描目录数: {LibraryPaths.Count}）";
             AppendLog(StatusMessage);
         }
         catch (Exception ex)

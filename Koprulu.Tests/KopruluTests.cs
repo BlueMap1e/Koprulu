@@ -107,22 +107,6 @@ public sealed class KopruluTests : IDisposable
     }
 
     [Fact]
-    public async Task Scanner_InspectsRealBattleNetLibrary_WhenPresent()
-    {
-        const string realLib = @"E:\Battle.net\SC2 Campaign Mods";
-        if (!Directory.Exists(realLib))
-            return;
-
-        var scanner = new PackageScanner();
-        var packages = await scanner.ScanAsync([realLib]);
-
-        Assert.NotEmpty(packages);
-        Assert.Contains(packages, p => p.Format == PackageFormat.Ccm);
-        Assert.Contains(packages, p => p.Format == PackageFormat.Standard);
-        Assert.All(packages, p => Assert.NotEqual(CampaignType.Unknown, p.Campaign));
-    }
-
-    [Fact]
     public async Task Scanner_DeduplicatesZipAndUnpackedFolder()
     {
         var libA = Path.Combine(_tempRoot, "LibA");

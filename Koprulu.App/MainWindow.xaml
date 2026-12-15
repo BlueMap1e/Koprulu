@@ -228,6 +228,8 @@
                             <ColumnDefinition Width="125" />
                             <ColumnDefinition Width="10" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
                         <ui:TextBox Grid.Column="0"
@@ -250,6 +252,11 @@
                         </ComboBox>
 
                         <ui:Button Grid.Column="6"
+                                   Content="添加目录"
+                                   Icon="{ui:SymbolIcon FolderAdd24}"
+                                   Click="AddLibraryPath_Click" />
+
+                        <ui:Button Grid.Column="8"
                                    Content="刷新"
                                    Icon="{ui:SymbolIcon ArrowSync24}"
                                    Command="{Binding ScanLibraryCommand}" />
@@ -295,6 +302,11 @@
                                                             Background="{Binding FormatBadge, Converter={StaticResource FormatBadgeBrush}}">
                                                         <TextBlock Text="{Binding FormatBadge}" FontSize="11" />
                                                     </Border>
+                                                    <Border Padding="5,1"
+                                                            CornerRadius="4"
+                                                            Background="{ui:ThemeResource SubtleFillColorSecondaryBrush}">
+                                                        <TextBlock Text="{Binding SourceKindLabel}" FontSize="11" Opacity="0.8" />
+                                                    </Border>
                                                 </StackPanel>
 
                                                 <StackPanel Orientation="Horizontal" Opacity="0.75">
@@ -304,7 +316,8 @@
                                                                FontSize="12"
                                                                Margin="0,0,12,0" />
                                                     <TextBlock Text="{Binding MapCount, StringFormat={}{0} 张地图}" FontSize="12" Margin="0,0,12,0" />
-                                                    <TextBlock Text="{Binding SizeBytes, Converter={StaticResource FileSize}}" FontSize="12" />
+                                                    <TextBlock Text="{Binding SizeBytes, Converter={StaticResource FileSize}}" FontSize="12" Margin="0,0,12,0" />
+                                                    <TextBlock Text="{Binding DisplaySourcePath}" FontSize="11" Opacity="0.65" TextTrimming="CharacterEllipsis" />
                                                 </StackPanel>
                                             </StackPanel>
 
