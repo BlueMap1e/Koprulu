@@ -43,8 +43,8 @@
 
         <Grid Grid.Row="1" Margin="16,8,16,8">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="196" />
-                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="228" MinWidth="180" MaxWidth="340" />
+                <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
@@ -105,6 +105,14 @@
                     </StackPanel>
                 </DockPanel>
             </Border>
+
+            <!-- Resizable Splitter -->
+            <GridSplitter Grid.Column="1"
+                          Width="4"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Stretch"
+                          Background="Transparent"
+                          ShowsPreview="True" />
 
             <!-- Main Content Area -->
             <Grid Grid.Column="2">
