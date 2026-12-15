@@ -55,10 +55,20 @@ public sealed partial class PackageScanner
                 }
             }
 
-            return results
+            // Deduplicate: if both a .zip archive and an unpacked folder have identical
+            // (Title, Campaign, Format, MapCount), prefer the .zip archive.
+            var deduped = results
+                .GroupBy(p => (
+                    Title: p.Title.Trim().ToLowerInvariant(),
+                    p.Campaign,
+                    p.Format,
+                    p.MapCount))
+                .Select(g => g.OrderBy(p => p.IsDirectory ? 1 : 0).First())
                 .OrderBy(p => p.Campaign)
                 .ThenBy(p => p.Title, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
+
+            return deduped;
         }, ct);
     }
 

@@ -4,6 +4,7 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:conv="clr-namespace:Koprulu.App.Converters"
                  Title="Koprulu · 克普鲁战役管理器"
+                 Icon="pack://application:,,,/Assets/koprulu.ico"
                  Width="1120"
                  Height="740"
                  MinWidth="920"
@@ -22,6 +23,9 @@
         <conv:NullToVisibilityConverter x:Key="NullToVis" />
         <conv:CampaignDisplayConverter x:Key="CampaignDisplay" />
         <conv:FileSizeConverter x:Key="FileSize" />
+        <conv:CampaignAccentBrushConverter x:Key="CampaignAccent" />
+        <conv:CampaignBadgeTextConverter x:Key="CampaignBadge" />
+        <conv:FormatBadgeBrushConverter x:Key="FormatBadgeBrush" />
     </Window.Resources>
 
     <Grid>
@@ -31,7 +35,11 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Title="Koprulu · 克普鲁战役管理器" ShowMaximize="True" ShowMinimize="True" />
+        <ui:TitleBar Grid.Row="0" Title="Koprulu · 克普鲁战役管理器" ShowMaximize="True" ShowMinimize="True">
+            <ui:TitleBar.Icon>
+                <ui:ImageIcon Source="pack://application:,,,/Assets/koprulu.png" Width="20" Height="20" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
 
         <Grid Grid.Row="1" Margin="16,8,16,8">
             <Grid.ColumnDefinitions>
@@ -49,10 +57,13 @@
                     BorderThickness="1">
                 <DockPanel LastChildFill="False">
                     <StackPanel DockPanel.Dock="Top">
-                        <TextBlock Text="导航"
-                                   FontSize="12"
-                                   Opacity="0.6"
-                                   Margin="8,4,8,8" />
+                        <StackPanel Orientation="Horizontal" Margin="8,6,8,14">
+                            <Image Source="pack://application:,,,/Assets/koprulu.png" Width="28" Height="28" Margin="0,0,10,0" />
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="KOPRULU" FontSize="14" FontWeight="Bold" />
+                                <TextBlock Text="战役管理器" FontSize="11" Opacity="0.6" />
+                            </StackPanel>
+                        </StackPanel>
 
                         <RadioButton Content="战役总览"
                                      IsChecked="True"
@@ -125,15 +136,22 @@
                                             BorderThickness="1">
                                         <StackPanel>
                                             <DockPanel Margin="0,0,0,10">
-                                                <TextBlock Text="{Binding CampaignName}"
-                                                           FontSize="16"
-                                                           FontWeight="SemiBold"
-                                                           VerticalAlignment="Center" />
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Border Width="4"
+                                                            Height="18"
+                                                            CornerRadius="2"
+                                                            Margin="0,0,8,0"
+                                                            Background="{Binding Campaign, Converter={StaticResource CampaignAccent}}" />
+                                                    <TextBlock Text="{Binding CampaignName}"
+                                                               FontSize="16"
+                                                               FontWeight="SemiBold"
+                                                               VerticalAlignment="Center" />
+                                                </StackPanel>
                                                 <Border DockPanel.Dock="Right"
                                                         HorizontalAlignment="Right"
                                                         Padding="8,3"
                                                         CornerRadius="6"
-                                                        Background="{ui:ThemeResource SubtleFillColorSecondaryBrush}">
+                                                        Background="{Binding FormatBadge, Converter={StaticResource FormatBadgeBrush}}">
                                                     <TextBlock Text="{Binding FormatBadge}"
                                                                FontSize="12"
                                                                FontWeight="Medium" />
@@ -243,14 +261,21 @@
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Padding="10,8">
+                                    <Border Padding="8,8">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
 
-                                            <StackPanel Grid.Column="0">
+                                            <Border Grid.Column="0"
+                                                    Width="4"
+                                                    CornerRadius="2"
+                                                    Margin="0,2,10,2"
+                                                    Background="{Binding Campaign, Converter={StaticResource CampaignAccent}}" />
+
+                                            <StackPanel Grid.Column="1">
                                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                                     <TextBlock Text="{Binding Title}"
                                                                FontSize="15"
@@ -258,19 +283,24 @@
                                                                Margin="0,0,8,0" />
                                                     <Border Padding="6,1"
                                                             CornerRadius="4"
-                                                            Background="{ui:ThemeResource SubtleFillColorSecondaryBrush}">
+                                                            Margin="0,0,6,0"
+                                                            Background="{Binding FormatBadge, Converter={StaticResource FormatBadgeBrush}}">
                                                         <TextBlock Text="{Binding FormatBadge}" FontSize="11" />
                                                     </Border>
                                                 </StackPanel>
 
-                                                <StackPanel Orientation="Horizontal" Opacity="0.7">
-                                                    <TextBlock Text="{Binding Campaign, Converter={StaticResource CampaignDisplay}}" FontSize="12" Margin="0,0,12,0" />
+                                                <StackPanel Orientation="Horizontal" Opacity="0.75">
+                                                    <TextBlock Text="{Binding Campaign, Converter={StaticResource CampaignBadge}}"
+                                                               Foreground="{Binding Campaign, Converter={StaticResource CampaignAccent}}"
+                                                               FontWeight="SemiBold"
+                                                               FontSize="12"
+                                                               Margin="0,0,12,0" />
                                                     <TextBlock Text="{Binding MapCount, StringFormat={}{0} 张地图}" FontSize="12" Margin="0,0,12,0" />
                                                     <TextBlock Text="{Binding SizeBytes, Converter={StaticResource FileSize}}" FontSize="12" />
                                                 </StackPanel>
                                             </StackPanel>
 
-                                            <TextBlock Grid.Column="1"
+                                            <TextBlock Grid.Column="2"
                                                        Text="{Binding Version}"
                                                        VerticalAlignment="Center"
                                                        Opacity="0.65"

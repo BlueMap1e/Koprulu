@@ -122,6 +122,37 @@ public sealed class KopruluTests : IDisposable
         Assert.All(packages, p => Assert.NotEqual(CampaignType.Unknown, p.Campaign));
     }
 
+    [Fact]
+    public async Task Scanner_DeduplicatesZipAndUnpackedFolder()
+    {
+        var libA = Path.Combine(_tempRoot, "LibA");
+        var libB = Path.Combine(_tempRoot, "LibB", "UnpackedMod");
+        Directory.CreateDirectory(libA);
+        Directory.CreateDirectory(libB);
+
+        // Unpacked folder
+        File.WriteAllText(Path.Combine(libB, "metadata.txt"), "title=DupTest\ncampaign=HotS\nversion=1.0\n");
+        File.WriteAllText(Path.Combine(libB, "zchar01.SC2Map"), "map");
+
+        // Identical zip
+        var zipPath = Path.Combine(libA, "DupTest.zip");
+        using (var stream = new FileStream(zipPath, FileMode.Create))
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            using (var w = new StreamWriter(archive.CreateEntry("metadata.txt").Open()))
+                w.Write("title=DupTest\ncampaign=HotS\nversion=1.0\n");
+            using (var w = new StreamWriter(archive.CreateEntry("zchar01.SC2Map").Open()))
+                w.Write("map");
+        }
+
+        var scanner = new PackageScanner();
+        var packages = await scanner.ScanAsync([libA, Path.Combine(_tempRoot, "LibB")]);
+
+        Assert.Single(packages);
+        Assert.False(packages[0].IsDirectory);
+        Assert.Equal(zipPath, packages[0].SourcePath);
+    }
+
     private string CreateZip(string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(_tempRoot, fileName);
