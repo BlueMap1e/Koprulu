@@ -13,6 +13,12 @@ public enum PackageFormat
     Standard
 }
 
+public enum PackageKind
+{
+    Campaign,
+    ModPatch
+}
+
 public sealed class CampaignPackage
 {
     public string Id { get; init; } = string.Empty;
@@ -22,6 +28,8 @@ public sealed class CampaignPackage
     public string Description { get; set; } = string.Empty;
     public CampaignType Campaign { get; set; } = CampaignType.Unknown;
     public PackageFormat Format { get; init; }
+    public PackageKind Kind { get; init; } = PackageKind.Campaign;
+    public bool IsModPatch => Kind == PackageKind.ModPatch;
     public string SourcePath { get; init; } = string.Empty;
     public bool IsDirectory { get; init; }
     public bool HasLotvPrologue { get; set; }
@@ -30,8 +38,14 @@ public sealed class CampaignPackage
     public long SizeBytes { get; init; }
     public DateTime LastModified { get; init; }
 
-    public string FormatBadge => Format == PackageFormat.Ccm ? "CCM" : "非CCM";
-    public string SourceKindLabel => IsDirectory ? "文件夹" : "ZIP";
+    public string FormatBadge => IsModPatch
+        ? "Mod补丁"
+        : (Format == PackageFormat.Ccm ? "CCM" : "非CCM");
+    public string SourceKindLabel => IsDirectory
+        ? "文件夹"
+        : (Path.GetExtension(SourcePath).TrimStart('.') is { Length: > 0 } ext
+            ? ext.ToUpperInvariant()
+            : "压缩包");
     public string DisplaySourcePath
     {
         get

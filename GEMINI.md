@@ -1,14 +1,14 @@
 # GEMINI.md — Koprulu 项目协作指南
 
 ## 项目定位
-**Koprulu（克普鲁战役管理器）** 是基于 `.NET 10 + WPF (WPF-UI 4.3.0) + CommunityToolkit.Mvvm` 的《星际争霸 II》自定义战役管理器，同时兼容 **CCM 包** 与 **非 CCM 标准目录包**。
+**Koprulu（科普鲁战役管理器）** 是基于 `.NET 10 + WPF (WPF-UI 4.3.0) + CommunityToolkit.Mvvm` 的《星际争霸 II》自定义战役管理器，同时兼容 **CCM 包** 与 **非 CCM 标准目录包**。
 
 ## 架构概览
 - `Koprulu.Core`（`net10.0-windows` 类库，无 UI 依赖）：
   - `Models/CampaignType.cs`：四大战役枚举（`WoL`, `HotS`, `LotV`, `NCO`）及目标相对路径映射。
   - `Models/CampaignPackage.cs` & `AppSettings.cs`：战役包模型、用户配置与自定义元数据覆盖。
   - `Services/StarCraftLocator.cs`：自动定位 `StarCraft II.exe`、同级 `SC2 Campaign Mods` 库目录及进程占用检测。
-  - `Services/PackageScanner.cs`：只读扫描 `.zip` 与文件夹；有 `metadata.txt` 按 CCM 解析，无则自动嗅探 `Maps/campaign/...` 与 `.SC2Map` 命名特征，并自动对相同 `(Title, Campaign, Format, MapCount)` 的 `.zip` 与解压文件夹去重。
+  - `Services/PackageScanner.cs`：只读扫描 `.zip` / `.7z` / `.rar` 与文件夹；有 `metadata.txt` 按 CCM 解析，无则自动嗅探 `Maps/campaign/...` 与 `.SC2Map` 命名特征，并自动对相同 `(Title, Campaign, Format, MapCount)` 的压缩包与解压文件夹去重。
   - `Services/CampaignInstaller.cs`：异步部署 `.SC2Map` 与 `.SC2Mod` 依赖；切换战役时严格隔离其他战役目录（如清理 WoL 时保留 `swarm`、`void`、`voidprologue`、`nova` 子目录）。
   - `Services/SettingsService.cs`：读写 `%AppData%\Koprulu\settings.json` 与 `active_state.json`。
 - `Koprulu.App`（`net10.0-windows` WPF 客户端）：

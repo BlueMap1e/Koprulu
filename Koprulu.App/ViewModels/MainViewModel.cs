@@ -58,9 +58,13 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private string _searchQuery = string.Empty;
     [ObservableProperty] private int _campaignFilterIndex; // 0=All, 1=WoL, 2=HotS, 3=LotV, 4=NCO, 5=Unknown
-    [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM
+    [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM, 3=Mod补丁
 
     [ObservableProperty] private CampaignPackage? _selectedPackage;
+    [ObservableProperty] private bool _isSelectedModPatch;
+    [ObservableProperty] private bool _isSelectedModInstalled;
+    [ObservableProperty] private bool _isSelectedCampaignUnknown;
+    [ObservableProperty] private bool _hasInstalledExtraMods;
     [ObservableProperty] private string _editTitle = string.Empty;
     [ObservableProperty] private string _editAuthor = string.Empty;
     [ObservableProperty] private string _editVersion = string.Empty;
@@ -76,6 +80,7 @@ public sealed partial class MainViewModel : ObservableObject
     ];
 
     public ObservableCollection<CampaignPackage> FilteredPackages { get; } = [];
+    public ObservableCollection<ActiveExtraModInfo> InstalledExtraMods { get; } = [];
     public ObservableCollection<string> LibraryPaths { get; } = [];
     public ObservableCollection<string> Logs { get; } = [];
 
@@ -123,6 +128,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         _settingsService.SaveSettings(_settings);
+        RefreshExtraMods();
         RefreshActiveState();
     }
 
@@ -144,13 +150,38 @@ public sealed partial class MainViewModel : ObservableObject
 
     partial void OnSelectedPackageChanged(CampaignPackage? value)
     {
-        if (value == null) return;
-        EditTitle = value.Title;
-        EditAuthor = value.Author;
-        EditVersion = value.Version;
-        EditDescription = value.Description;
-        EditCampaignIndex = (int)value.Campaign;
+        if (value != null)
+        {
+            EditTitle = value.Title;
+            EditAuthor = value.Author;
+            EditVersion = value.Version;
+            EditDescription = value.Description;
+            EditCampaignIndex = (int)value.Campaign;
+        }
+        UpdateSelectedPackageFlags();
     }
+
+    private void UpdateSelectedPackageFlags()
+    {
+        IsSelectedModPatch = SelectedPackage?.IsModPatch == true;
+        IsSelectedModInstalled = SelectedPackage is { IsModPatch: true } pkg &&
+                                 _settings.InstalledExtraMods.Any(m => m.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase));
+        IsSelectedCampaignUnknown = SelectedPackage is { IsModPatch: false, Campaign: CampaignType.Unknown };
+    }
+
+    private void RefreshExtraMods()
+    {
+        InstalledExtraMods.Clear();
+        foreach (var mod in _settings.InstalledExtraMods)
+        {
+            InstalledExtraMods.Add(mod);
+        }
+        HasInstalledExtraMods = InstalledExtraMods.Count > 0;
+        UpdateSelectedPackageFlags();
+    }
+
+    private IEnumerable<string> GetProtectedExtraModNames() =>
+        _settings.InstalledExtraMods.SelectMany(m => m.InstalledMods);
 
     private static void ApplyTheme(bool dark)
     {
@@ -225,8 +256,9 @@ public sealed partial class MainViewModel : ObservableObject
                 if (p.Campaign != target) return false;
             }
 
-            if (FormatFilterIndex == 1 && p.Format != PackageFormat.Ccm) return false;
-            if (FormatFilterIndex == 2 && p.Format != PackageFormat.Standard) return false;
+            if (FormatFilterIndex == 1 && (p.IsModPatch || p.Format != PackageFormat.Ccm)) return false;
+            if (FormatFilterIndex == 2 && (p.IsModPatch || p.Format != PackageFormat.Standard)) return false;
+            if (FormatFilterIndex == 3 && !p.IsModPatch) return false;
 
             return true;
         }).ToList();
@@ -255,16 +287,26 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        if (target.Campaign == CampaignType.Unknown)
+        if (!target.IsModPatch && target.Campaign == CampaignType.Unknown)
         {
-            MessageBox.Show("该战役包尚未识别出所属战役（自由之翼/虫群之心/虚空之遗/诺娃），请先在右侧编辑面板指定分类并保存。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            // Fallback: if the user already picked a campaign in the editor panel, auto-save it and continue
+            if (SelectedPackage == target && (CampaignType)EditCampaignIndex != CampaignType.Unknown)
+            {
+                SavePackageMetadata();
+            }
+            else
+            {
+                MessageBox.Show("该战役包尚未识别出所属战役（自由之翼/虫群之心/虚空之遗/诺娃），请先在右侧编辑面板指定分类。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
         }
 
         if (StarCraftLocator.IsStarCraftRunning())
         {
             var confirm = MessageBox.Show(
-                "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？",
+                target.IsModPatch
+                    ? "检测到《星际争霸 II》正在运行，部署 Mod 补丁可能导致文件被占用失败。\n是否仍要继续？"
+                    : "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？",
                 "游戏正在运行",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning);
@@ -281,11 +323,24 @@ public sealed partial class MainViewModel : ObservableObject
 
         try
         {
-            var activeInfo = await _installer.InstallAsync(target, Sc2Path, _activeState, progress);
-            _activeState[target.Campaign] = activeInfo;
-            _settingsService.SaveActiveState(_activeState);
-            RefreshActiveState();
-            AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({target.FormatBadge})，部署 Mod: {activeInfo.InstalledMods.Count} 个");
+            if (target.IsModPatch)
+            {
+                var extraInfo = await _installer.InstallExtraModAsync(target, Sc2Path, progress);
+                _settings.InstalledExtraMods.RemoveAll(m => m.Id.Equals(extraInfo.Id, StringComparison.OrdinalIgnoreCase));
+                _settings.InstalledExtraMods.Add(extraInfo);
+                _settingsService.SaveSettings(_settings);
+                RefreshExtraMods();
+                AppendLog($"已安装 Mod 补丁: {target.Title}（{string.Join(", ", extraInfo.InstalledMods)}）");
+            }
+            else
+            {
+                var activeInfo = await _installer.InstallAsync(
+                    target, Sc2Path, _activeState, progress, protectedMods: GetProtectedExtraModNames());
+                _activeState[target.Campaign] = activeInfo;
+                _settingsService.SaveActiveState(_activeState);
+                RefreshActiveState();
+                AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({target.FormatBadge})，部署 Mod: {activeInfo.InstalledMods.Count} 个");
+            }
         }
         catch (Exception ex)
         {
@@ -320,7 +375,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         try
         {
-            var info = await _installer.RestoreDefaultAsync(campaign, Sc2Path, _activeState, progress);
+            var info = await _installer.RestoreDefaultAsync(
+                campaign, Sc2Path, _activeState, progress, protectedMods: GetProtectedExtraModNames());
             _activeState[campaign] = info;
             _settingsService.SaveActiveState(_activeState);
             RefreshActiveState();
@@ -370,8 +426,63 @@ public sealed partial class MainViewModel : ObservableObject
             SelectedPackage.Campaign = ov.Campaign.Value;
 
         ApplyFilters();
+        UpdateSelectedPackageFlags();
         StatusMessage = $"已保存 {SelectedPackage.Title} 的自定义信息";
         AppendLog(StatusMessage);
+    }
+
+    [RelayCommand]
+    private async Task UninstallSelectedModPatchAsync()
+    {
+        if (SelectedPackage == null) return;
+        var info = _settings.InstalledExtraMods.FirstOrDefault(
+            m => m.Id.Equals(SelectedPackage.Id, StringComparison.OrdinalIgnoreCase));
+        if (info != null)
+        {
+            await UninstallExtraModAsync(info);
+        }
+    }
+
+    [RelayCommand]
+    private async Task UninstallExtraModAsync(ActiveExtraModInfo? modInfo)
+    {
+        if (modInfo == null || IsBusy || !IsSc2PathValid) return;
+
+        if (StarCraftLocator.IsStarCraftRunning())
+        {
+            MessageBox.Show("请先关闭《星际争霸 II》再卸载 Mod 补丁。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        IsBusy = true;
+        ProgressPercentage = 0;
+        var progress = new Progress<InstallProgress>(p =>
+        {
+            ProgressPercentage = p.Percentage;
+            StatusMessage = p.Message;
+        });
+
+        try
+        {
+            var remaining = _settings.InstalledExtraMods
+                .Where(m => !m.Id.Equals(modInfo.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            await _installer.UninstallExtraModAsync(modInfo, Sc2Path, _activeState, remaining, progress);
+            _settings.InstalledExtraMods = remaining;
+            _settingsService.SaveSettings(_settings);
+            RefreshExtraMods();
+            AppendLog($"已卸载 Mod 补丁: {modInfo.Title}");
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"卸载失败: {ex.Message}";
+            AppendLog($"卸载 Mod 补丁失败: {ex.Message}");
+            MessageBox.Show(ex.Message, "卸载失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]
@@ -403,7 +514,8 @@ public sealed partial class MainViewModel : ObservableObject
         StatusMessage = "正在整理 Mods 目录...";
         try
         {
-            int count = await Task.Run(() => CampaignInstaller.ArchiveUnusedMods(Sc2Path, _activeState));
+            int count = await Task.Run(() =>
+                CampaignInstaller.ArchiveUnusedMods(Sc2Path, _activeState, GetProtectedExtraModNames()));
             StatusMessage = count > 0
                 ? $"已将 {count} 个未使用的 .SC2Mod 移至 Mods\\.disabled"
                 : "Mods 目录很干净，没有需要停用的旧 Mod";
@@ -475,8 +587,10 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task ImportDroppedFilesAsync(string[] paths)
     {
-        var zips = paths.Where(p => p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(p)).ToList();
-        if (zips.Count == 0) return;
+        var archives = paths.Where(p =>
+            (PackageScanner.IsSupportedArchive(p) || p.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+            && File.Exists(p)).ToList();
+        if (archives.Count == 0) return;
 
         var targetLib = LibraryPaths.FirstOrDefault();
         if (string.IsNullOrEmpty(targetLib) || !Directory.Exists(targetLib))
@@ -485,13 +599,13 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        foreach (var zip in zips)
+        foreach (var archive in archives)
         {
-            var dest = Path.Combine(targetLib, Path.GetFileName(zip));
-            if (!zip.Equals(dest, StringComparison.OrdinalIgnoreCase))
+            var dest = Path.Combine(targetLib, Path.GetFileName(archive));
+            if (!archive.Equals(dest, StringComparison.OrdinalIgnoreCase))
             {
-                File.Copy(zip, dest, overwrite: true);
-                AppendLog($"已导入压缩包到战役库: {Path.GetFileName(zip)}");
+                File.Copy(archive, dest, overwrite: true);
+                AppendLog($"已导入压缩包到战役库: {Path.GetFileName(archive)}");
             }
         }
 

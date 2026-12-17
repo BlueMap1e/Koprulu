@@ -215,6 +215,123 @@ public sealed class KopruluTests : IDisposable
         Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\ModB.SC2Mod")));
     }
 
+    [Fact]
+    public void IsSupportedArchive_RecognizesZipSevenZipAndRar()
+    {
+        Assert.True(PackageScanner.IsSupportedArchive("campaign.zip"));
+        Assert.True(PackageScanner.IsSupportedArchive("campaign.7Z"));
+        Assert.True(PackageScanner.IsSupportedArchive("campaign.rar"));
+        Assert.False(PackageScanner.IsSupportedArchive("readme.txt"));
+    }
+
+    [Fact]
+    public async Task ScannerAndInstaller_SupportSevenZipArchives()
+    {
+        const string sample7zBase64 =
+            "N3q8ryccAAScctNG1QAAAAAAAAAiAAAAAAAAAFabO88BAD90aXRsZT03eiBXaW5ncwphdXRob3I9VGVzdGVyCnZlcnNpb249MS4yCmNhbXBhaWduPVdvTAptb2Q3em1hcDd6AAAAgTMHrg/SJpj9QMCQ0v99aU2DgY+eR5z/N9HqetI9mn58QvJKFuTVHqJ75z1FTnSchCdQNPDcRSIDuMKDvd4TJIieWIv9KjOxSttlQzmfgE9d876uAi0wlwYPixW3z+JQWZ5zrW47UZK7DvA/ptPvhxe8jIdAi95B7O9gmMmArtzwDeMHMazBCvJjqPoX0O4XBkQBCYCRAAcLAQABIwMBAQVdABAAAAyA0goBm/H+IgAA";
+
+        var libDir = Path.Combine(_tempRoot, "Lib7z");
+        Directory.CreateDirectory(libDir);
+        var archivePath = Path.Combine(libDir, "TestWoL.7z");
+        await File.WriteAllBytesAsync(archivePath, Convert.FromBase64String(sample7zBase64));
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.Equal("7z Wings", pkg.Title);
+        Assert.Equal(CampaignType.WoL, pkg.Campaign);
+        Assert.Equal("7Z", pkg.SourceKindLabel);
+        Assert.Contains("TestMod7z.SC2Mod", pkg.ModDependencies);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var active = await installer.InstallAsync(pkg, sc2Dir);
+
+        Assert.Equal(CampaignType.WoL, active.Campaign);
+        Assert.Equal("map7z", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Equal("mod7z", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Mods\TestMod7z.SC2Mod")));
+    }
+
+    [Fact]
+    public async Task Scanner_InfersCampaignFromArchiveNameFallback()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibFallback");
+        Directory.CreateDirectory(libDir);
+        var zipPath = Path.Combine(libDir, "【虫群之心】自定义包.zip");
+        using (var s = new FileStream(zipPath, FileMode.Create))
+        using (var a = new ZipArchive(s, ZipArchiveMode.Create))
+        {
+            var e = a.CreateEntry("custom01.SC2Map");
+            using var w = new StreamWriter(e.Open());
+            w.Write("map");
+        }
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.Equal(CampaignType.HotS, pkg.Campaign);
+        Assert.False(pkg.IsModPatch);
+    }
+
+    [Fact]
+    public async Task ScannerAndInstaller_ExtraModPatchLifecycle()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibMods");
+        Directory.CreateDirectory(libDir);
+
+        // 1. Standalone .SC2Mod file
+        var standaloneMod = Path.Combine(libDir, "SkinPatch.SC2Mod");
+        await File.WriteAllTextAsync(standaloneMod, "skin-data");
+
+        // 2. .SC2Mod component directory
+        var folderMod = Path.Combine(libDir, "VoicePatch.SC2Mod");
+        Directory.CreateDirectory(folderMod);
+        await File.WriteAllTextAsync(Path.Combine(folderMod, "Base.SC2Data"), "voice-data");
+
+        // 3. Archive containing only .SC2Mod
+        var archiveMod = Path.Combine(libDir, "BalancePatch.zip");
+        using (var s = new FileStream(archiveMod, FileMode.Create))
+        using (var a = new ZipArchive(s, ZipArchiveMode.Create))
+        {
+            var e = a.CreateEntry("Mods/Balance.SC2Mod");
+            using var w = new StreamWriter(e.Open());
+            w.Write("balance-data");
+        }
+
+        var scanner = new PackageScanner();
+        var packages = await scanner.ScanAsync([libDir]);
+        Assert.Equal(3, packages.Count);
+        Assert.All(packages, p => Assert.True(p.IsModPatch));
+        Assert.All(packages, p => Assert.Equal("Mod补丁", p.FormatBadge));
+
+        // Install standalone mod + archive mod into sandbox SC2
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var skinPkg = packages.Single(p => p.SourcePath == standaloneMod);
+        var voicePkg = packages.Single(p => p.SourcePath == folderMod);
+        var skinInfo = await installer.InstallExtraModAsync(skinPkg, sc2Dir);
+        var voiceInfo = await installer.InstallExtraModAsync(voicePkg, sc2Dir);
+
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\SkinPatch.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\VoicePatch.SC2Mod\Base.SC2Data")));
+
+        // Archiving unused mods must protect active extra mods
+        int archived = CampaignInstaller.ArchiveUnusedMods(
+            sc2Dir,
+            new Dictionary<CampaignType, ActiveCampaignInfo>(),
+            protectedMods: skinInfo.InstalledMods.Concat(voiceInfo.InstalledMods));
+        Assert.Equal(0, archived);
+
+        // Uninstall SkinPatch
+        await installer.UninstallExtraModAsync(skinInfo, sc2Dir, remainingExtraMods: [voiceInfo]);
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\SkinPatch.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\VoicePatch.SC2Mod\Base.SC2Data")));
+    }
+
     private string CreateZip(string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(_tempRoot, fileName);

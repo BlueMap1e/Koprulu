@@ -1,11 +1,17 @@
 using System.IO.Compression;
 using System.Text.RegularExpressions;
 using Koprulu.Core.Models;
+using SharpCompress.Archives;
 
 namespace Koprulu.Core.Services;
 
 public sealed partial class PackageScanner
 {
+    public static readonly string[] SupportedArchiveExtensions = [".zip", ".7z", ".rar"];
+
+    public static bool IsSupportedArchive(string path) =>
+        SupportedArchiveExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
     [GeneratedRegex(@"\s*[\(（](?:非CCM|CCM)[\)）]\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex SuffixTagRegex();
 
@@ -24,14 +30,15 @@ public sealed partial class PackageScanner
                 if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
                     continue;
 
-                // 1. Scan all .zip archives recursively
-                foreach (var zipPath in Directory.EnumerateFiles(root, "*.zip", SearchOption.AllDirectories))
+                // 1. Scan all supported archives (.zip / .7z / .rar) recursively
+                foreach (var archivePath in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                             .Where(IsSupportedArchive))
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (!seenPaths.Add(zipPath))
+                    if (!seenPaths.Add(archivePath))
                         continue;
 
-                    var pkg = InspectZip(zipPath);
+                    var pkg = InspectArchive(archivePath);
                     if (pkg != null)
                     {
                         ApplyOverride(pkg, overrides);
@@ -39,7 +46,7 @@ public sealed partial class PackageScanner
                     }
                 }
 
-                // 2. Scan top-level unpacked folders (e.g., inside CustomCampaigns)
+                // 2. Scan top-level unpacked folders (including .SC2Mod folders)
                 foreach (var dirPath in Directory.EnumerateDirectories(root, "*", SearchOption.TopDirectoryOnly))
                 {
                     ct.ThrowIfCancellationRequested();
@@ -53,15 +60,28 @@ public sealed partial class PackageScanner
                         results.Add(pkg);
                     }
                 }
+
+                // 3. Scan top-level standalone .SC2Mod files
+                foreach (var modPath in Directory.EnumerateFiles(root, "*.SC2Mod", SearchOption.TopDirectoryOnly))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!seenPaths.Add(modPath))
+                        continue;
+
+                    var pkg = InspectStandaloneModFile(modPath);
+                    ApplyOverride(pkg, overrides);
+                    results.Add(pkg);
+                }
             }
 
-            // Deduplicate: if both a .zip archive and an unpacked folder have identical
-            // (Title, Campaign, Format, MapCount), prefer the .zip archive.
+            // Deduplicate: if both an archive and an unpacked folder have identical
+            // (Title, Campaign, Format, Kind, MapCount), prefer the archive.
             var deduped = results
                 .GroupBy(p => (
                     Title: p.Title.Trim().ToLowerInvariant(),
                     p.Campaign,
                     p.Format,
+                    p.Kind,
                     p.MapCount))
                 .Select(g => g.OrderBy(p => p.IsDirectory ? 1 : 0).First())
                 .OrderBy(p => p.Campaign)
@@ -72,28 +92,60 @@ public sealed partial class PackageScanner
         }, ct);
     }
 
-    public static CampaignPackage? InspectZip(string zipPath)
+    public static CampaignPackage? InspectZip(string zipPath) => InspectArchive(zipPath);
+
+    public static CampaignPackage? InspectArchive(string archivePath)
     {
         try
         {
-            var fileInfo = new FileInfo(zipPath);
-            using var stream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+            var fileInfo = new FileInfo(archivePath);
+            using var stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
 
-            var entryNames = archive.Entries
-                .Where(e => !string.IsNullOrEmpty(e.Name))
-                .Select(e => e.FullName.Replace('\\', '/'))
-                .ToList();
+            List<string> entryNames;
+            string? metadataText = null;
 
-            var metadataEntry = archive.Entries.FirstOrDefault(e =>
-                e.Name.Equals("metadata.txt", StringComparison.OrdinalIgnoreCase));
-
-            if (metadataEntry != null)
+            if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                using var reader = new StreamReader(metadataEntry.Open());
-                var metadataText = reader.ReadToEnd();
+                using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+                entryNames = archive.Entries
+                    .Where(e => !string.IsNullOrEmpty(e.Name))
+                    .Select(e => e.FullName.Replace('\\', '/'))
+                    .ToList();
+
+                var metadataEntry = archive.Entries.FirstOrDefault(e =>
+                    e.Name.Equals("metadata.txt", StringComparison.OrdinalIgnoreCase));
+                if (metadataEntry != null)
+                {
+                    using var reader = new StreamReader(metadataEntry.Open());
+                    metadataText = reader.ReadToEnd();
+                }
+            }
+            else
+            {
+                using var archive = ArchiveFactory.OpenArchive(stream);
+                var fileEntries = archive.Entries
+                    .Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key))
+                    .ToList();
+
+                entryNames = fileEntries
+                    .Select(e => e.Key!.Replace('\\', '/').TrimStart('/'))
+                    .ToList();
+
+                var metadataEntry = fileEntries.FirstOrDefault(e =>
+                    Path.GetFileName(e.Key!.Replace('\\', '/'))
+                        .Equals("metadata.txt", StringComparison.OrdinalIgnoreCase));
+                if (metadataEntry != null)
+                {
+                    using var entryStream = metadataEntry.OpenEntryStream();
+                    using var reader = new StreamReader(entryStream);
+                    metadataText = reader.ReadToEnd();
+                }
+            }
+
+            if (metadataText != null)
+            {
                 return BuildCcmPackage(
-                    sourcePath: zipPath,
+                    sourcePath: archivePath,
                     isDirectory: false,
                     sizeBytes: fileInfo.Length,
                     lastModified: fileInfo.LastWriteTime,
@@ -102,7 +154,7 @@ public sealed partial class PackageScanner
             }
 
             return BuildStandardPackage(
-                sourcePath: zipPath,
+                sourcePath: archivePath,
                 isDirectory: false,
                 sizeBytes: fileInfo.Length,
                 lastModified: fileInfo.LastWriteTime,
@@ -138,10 +190,30 @@ public sealed partial class PackageScanner
                     entryPaths: relativeEntries);
             }
 
-            // Only treat as a standard unpacked package if it actually contains .SC2Map files
-            if (!relativeEntries.Any(p => p.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase)))
-                return null;
+            // Support top-level .SC2Mod component directories directly in the library
+            if (dirPath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+            {
+                var modName = Path.GetFileName(dirPath);
+                var modPkg = new CampaignPackage
+                {
+                    Id = dirPath,
+                    Title = Path.GetFileNameWithoutExtension(modName),
+                    Author = "Mod 补丁包",
+                    Version = "-",
+                    Description = "独立 .SC2Mod 组件目录补丁，可叠加安装到游戏 Mods 目录（不影响各战役地图）。",
+                    Format = PackageFormat.Standard,
+                    Kind = PackageKind.ModPatch,
+                    SourcePath = dirPath,
+                    IsDirectory = true,
+                    SizeBytes = 0,
+                    LastModified = dirInfo.LastWriteTime,
+                    Campaign = CampaignType.Unknown
+                };
+                modPkg.ModDependencies.Add(modName);
+                return modPkg;
+            }
 
+            // Treat as standard campaign or ModPatch if it contains .SC2Map or .SC2Mod
             return BuildStandardPackage(
                 sourcePath: dirPath,
                 isDirectory: true,
@@ -153,6 +225,29 @@ public sealed partial class PackageScanner
         {
             return null;
         }
+    }
+
+    public static CampaignPackage InspectStandaloneModFile(string modFilePath)
+    {
+        var fileInfo = new FileInfo(modFilePath);
+        var modName = Path.GetFileName(modFilePath);
+        var pkg = new CampaignPackage
+        {
+            Id = modFilePath,
+            Title = Path.GetFileNameWithoutExtension(modName),
+            Author = "Mod 补丁包",
+            Version = "-",
+            Description = "独立 .SC2Mod 文件补丁，可叠加安装到游戏 Mods 目录（不影响各战役地图）。",
+            Format = PackageFormat.Standard,
+            Kind = PackageKind.ModPatch,
+            SourcePath = modFilePath,
+            IsDirectory = false,
+            SizeBytes = fileInfo.Exists ? fileInfo.Length : 0,
+            LastModified = fileInfo.Exists ? fileInfo.LastWriteTime : DateTime.Now,
+            Campaign = CampaignType.Unknown
+        };
+        pkg.ModDependencies.Add(modName);
+        return pkg;
     }
 
     private static CampaignPackage BuildCcmPackage(
@@ -223,7 +318,31 @@ public sealed partial class PackageScanner
     {
         var mapCount = entryPaths.Count(p => p.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase));
         if (mapCount == 0)
-            return null;
+        {
+            var modPkg = new CampaignPackage
+            {
+                Id = sourcePath,
+                Title = CleanTitleFromPath(sourcePath),
+                Author = "Mod 补丁包",
+                Version = "-",
+                Description = "独立 .SC2Mod 补丁包，可叠加安装到游戏 Mods 目录（不影响各战役地图）。",
+                Format = PackageFormat.Standard,
+                Kind = PackageKind.ModPatch,
+                SourcePath = sourcePath,
+                IsDirectory = isDirectory,
+                SizeBytes = sizeBytes,
+                LastModified = lastModified,
+                Campaign = CampaignType.Unknown
+            };
+            PopulateEntryStats(modPkg, entryPaths);
+            return modPkg.ModDependencies.Count > 0 ? modPkg : null;
+        }
+
+        var inferredCampaign = InferCampaignFromPaths(entryPaths);
+        if (inferredCampaign == CampaignType.Unknown)
+        {
+            inferredCampaign = InferCampaignFromName(CleanTitleFromPath(sourcePath));
+        }
 
         var pkg = new CampaignPackage
         {
@@ -233,11 +352,12 @@ public sealed partial class PackageScanner
             Version = "-",
             Description = "通过目录结构自动识别的非 CCM 战役包（保留原压缩包，不修改源文件）。",
             Format = PackageFormat.Standard,
+            Kind = PackageKind.Campaign,
             SourcePath = sourcePath,
             IsDirectory = isDirectory,
             SizeBytes = sizeBytes,
             LastModified = lastModified,
-            Campaign = InferCampaignFromPaths(entryPaths)
+            Campaign = inferredCampaign
         };
 
         PopulateEntryStats(pkg, entryPaths);
@@ -313,6 +433,24 @@ public sealed partial class PackageScanner
                 name.StartsWith("tzeratul"))
                 return CampaignType.WoL;
         }
+
+        return CampaignType.Unknown;
+    }
+
+    public static CampaignType InferCampaignFromName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return CampaignType.Unknown;
+
+        var lower = name.ToLowerInvariant();
+        if (lower.Contains("自由之翼") || Regex.IsMatch(lower, @"\bwol\b") || lower.Contains("wings of liberty"))
+            return CampaignType.WoL;
+        if (lower.Contains("虫群之心") || Regex.IsMatch(lower, @"\bhots\b") || lower.Contains("heart of the swarm"))
+            return CampaignType.HotS;
+        if (lower.Contains("虚空之遗") || Regex.IsMatch(lower, @"\blotv\b") || lower.Contains("legacy of the void"))
+            return CampaignType.LotV;
+        if (lower.Contains("诺娃") || Regex.IsMatch(lower, @"\bnco\b") || lower.Contains("nova covert"))
+            return CampaignType.NCO;
 
         return CampaignType.Unknown;
     }

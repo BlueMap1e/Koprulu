@@ -3,7 +3,7 @@
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:conv="clr-namespace:Koprulu.App.Converters"
-                 Title="Koprulu · 克普鲁战役管理器"
+                 Title="Koprulu · 科普鲁战役管理器"
                  Icon="pack://application:,,,/Assets/koprulu.ico"
                  Width="1120"
                  Height="740"
@@ -35,7 +35,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Title="Koprulu · 克普鲁战役管理器" ShowMaximize="True" ShowMinimize="True">
+        <ui:TitleBar Grid.Row="0" Title="Koprulu · 科普鲁战役管理器" ShowMaximize="True" ShowMinimize="True">
             <ui:TitleBar.Icon>
                 <ui:ImageIcon Source="pack://application:,,,/Assets/koprulu.png" Width="20" Height="20" />
             </ui:TitleBar.Icon>
@@ -199,13 +199,51 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
+                        <!-- Installed Extra Mod Patches -->
+                        <StackPanel Margin="0,8,12,8"
+                                    Visibility="{Binding HasInstalledExtraMods, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="已安装的额外 Mod 补丁"
+                                       FontSize="15"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,8" />
+                            <ItemsControl ItemsSource="{Binding InstalledExtraMods}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="12,10"
+                                                Margin="0,0,0,6"
+                                                CornerRadius="8"
+                                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                                BorderThickness="1">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{Binding SourcePath}" FontSize="11" Opacity="0.6" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <ui:Button Grid.Column="1"
+                                                           Content="卸载"
+                                                           Appearance="Secondary"
+                                                           Padding="12,6"
+                                                           Command="{Binding DataContext.UninstallExtraModCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                           CommandParameter="{Binding}" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+
                         <Border Margin="0,4,12,0"
                                 Padding="14"
                                 CornerRadius="8"
                                 Background="{ui:ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                 BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1">
-                            <TextBlock Text="提示：你可以直接将新的战役 .zip 压缩包拖入本窗口，即可自动导入到战役库目录。"
+                            <TextBlock Text="提示：你可以直接将新的战役压缩包（.zip / .7z / .rar）或 .SC2Mod 补丁拖入本窗口，即可自动导入到战役库目录。"
                                        Opacity="0.8" />
                         </Border>
                     </StackPanel>
@@ -249,6 +287,7 @@
                             <ComboBoxItem Content="全部格式" />
                             <ComboBoxItem Content="仅 CCM 包" />
                             <ComboBoxItem Content="仅非 CCM 包" />
+                            <ComboBoxItem Content="仅 Mod 补丁" />
                         </ComboBox>
 
                         <ui:Button Grid.Column="6"
@@ -353,14 +392,45 @@
                                                TextWrapping="Wrap"
                                                Margin="0,0,0,12" />
 
+                                    <Border Padding="10,8"
+                                            Margin="0,0,0,10"
+                                            CornerRadius="6"
+                                            Background="#26FFB900"
+                                            BorderBrush="#88FFB900"
+                                            BorderThickness="1"
+                                            Visibility="{Binding IsSelectedCampaignUnknown, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="未能自动识别所属战役，请在下方“所属战役”选择分类后保存，或直接点击激活。"
+                                                   FontSize="12"
+                                                   TextWrapping="Wrap" />
+                                    </Border>
+
                                     <ui:Button Content="激活此战役"
                                                Appearance="Primary"
                                                HorizontalAlignment="Stretch"
                                                Icon="{ui:SymbolIcon Checkmark24}"
                                                Margin="0,0,0,8"
+                                               Visibility="{Binding IsSelectedModPatch, Converter={StaticResource InvBoolToVis}}"
                                                IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
                                                Command="{Binding InstallPackageCommand}"
                                                CommandParameter="{Binding SelectedPackage}" />
+
+                                    <ui:Button Content="安装 / 更新 Mod 补丁"
+                                               Appearance="Primary"
+                                               HorizontalAlignment="Stretch"
+                                               Icon="{ui:SymbolIcon PuzzlePiece24}"
+                                               Margin="0,0,0,8"
+                                               Visibility="{Binding IsSelectedModPatch, Converter={StaticResource BoolToVis}}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               Command="{Binding InstallPackageCommand}"
+                                               CommandParameter="{Binding SelectedPackage}" />
+
+                                    <ui:Button Content="卸载此 Mod 补丁"
+                                               Appearance="Secondary"
+                                               HorizontalAlignment="Stretch"
+                                               Icon="{ui:SymbolIcon Delete24}"
+                                               Margin="0,0,0,8"
+                                               Visibility="{Binding IsSelectedModInstalled, Converter={StaticResource BoolToVis}}"
+                                               Command="{Binding UninstallSelectedModPatchCommand}" />
 
                                     <ui:Button Content="打开文件所在位置"
                                                Appearance="Secondary"

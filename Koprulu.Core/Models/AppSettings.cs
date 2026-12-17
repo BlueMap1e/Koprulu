@@ -9,12 +9,22 @@ public sealed class PackageOverride
     public CampaignType? Campaign { get; set; }
 }
 
+public sealed class ActiveExtraModInfo
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string SourcePath { get; set; } = string.Empty;
+    public DateTime ActivatedAt { get; set; }
+    public List<string> InstalledMods { get; set; } = [];
+}
+
 public sealed class AppSettings
 {
     public string StarCraft2Path { get; set; } = string.Empty;
     public List<string> LibraryPaths { get; set; } = new();
     public bool DarkTheme { get; set; } = true;
     public Dictionary<string, PackageOverride> Overrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<ActiveExtraModInfo> InstalledExtraMods { get; set; } = [];
 }
 
 public sealed class ActiveCampaignInfo
