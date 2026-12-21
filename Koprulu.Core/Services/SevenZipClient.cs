@@ -72,7 +72,8 @@ internal static class SevenZipClient
     public static List<string> ListFileEntries(string archivePath)
     {
         var exe = EnsureToolExtracted();
-        var psi = CreateStartInfo(exe, ["l", "-slt", "-sccUTF-8", "-ba", "-p", "--", archivePath]);
+        var args = BuildBaseArgs(["l", "-slt", "-sccUTF-8", "-ba", "-p"], archivePath);
+        var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
@@ -96,7 +97,8 @@ internal static class SevenZipClient
     public static byte[]? ReadEntryBytes(string archivePath, string entryPath)
     {
         var exe = EnsureToolExtracted();
-        var psi = CreateStartInfo(exe, ["x", "-so", "-sccUTF-8", "-p", "--", archivePath, entryPath]);
+        var args = BuildBaseArgs(["x", "-so", "-sccUTF-8", "-p"], archivePath, entryPath);
+        var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
@@ -115,7 +117,8 @@ internal static class SevenZipClient
     {
         Directory.CreateDirectory(destinationDir);
         var exe = EnsureToolExtracted();
-        var psi = CreateStartInfo(exe, ["x", "-y", "-sccUTF-8", "-p", $"-o{destinationDir}", "--", archivePath]);
+        var args = BuildBaseArgs(["x", "-y", "-sccUTF-8", "-p", $"-o{destinationDir}"], archivePath);
+        var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
@@ -147,6 +150,19 @@ internal static class SevenZipClient
             throw new InvalidOperationException(
                 $"7z 解压失败 (ExitCode={proc.ExitCode}): {detail.Trim()}");
         }
+    }
+
+    private static List<string> BuildBaseArgs(IEnumerable<string> prefixArgs, string archivePath, params string[] trailingArgs)
+    {
+        var args = new List<string>(prefixArgs);
+        if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            args.Add("-mcp=936");
+        }
+        args.Add("--");
+        args.Add(archivePath);
+        args.AddRange(trailingArgs);
+        return args;
     }
 
     private static ProcessStartInfo CreateStartInfo(string exePath, IEnumerable<string> args)
