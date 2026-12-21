@@ -1,7 +1,6 @@
-using System.IO.Compression;
+using System.Text;
 using System.Text.RegularExpressions;
 using Koprulu.Core.Models;
-using SharpCompress.Archives;
 
 namespace Koprulu.Core.Services;
 
@@ -99,47 +98,18 @@ public sealed partial class PackageScanner
         try
         {
             var fileInfo = new FileInfo(archivePath);
-            using var stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var entryNames = SevenZipClient.ListFileEntries(archivePath);
+            if (entryNames.Count == 0)
+                return null;
 
-            List<string> entryNames;
             string? metadataText = null;
-
-            if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            var metadataPath = PayloadPathHelper.FindPackageMetadataPath(entryNames);
+            if (metadataPath != null)
             {
-                stream.Dispose();
-                using var archive = ZipArchiveHelper.OpenRead(archivePath);
-                entryNames = archive.Entries
-                    .Where(e => !string.IsNullOrEmpty(e.Name))
-                    .Select(e => e.FullName.Replace('\\', '/'))
-                    .ToList();
-
-                var metadataEntry = archive.Entries.FirstOrDefault(e =>
-                    e.Name.Equals("metadata.txt", StringComparison.OrdinalIgnoreCase));
-                if (metadataEntry != null)
+                var bytes = SevenZipClient.ReadEntryBytes(archivePath, metadataPath);
+                if (bytes != null)
                 {
-                    using var reader = new StreamReader(metadataEntry.Open());
-                    metadataText = reader.ReadToEnd();
-                }
-            }
-            else
-            {
-                using var archive = ArchiveFactory.OpenArchive(stream);
-                var fileEntries = archive.Entries
-                    .Where(e => !e.IsDirectory && !string.IsNullOrEmpty(e.Key))
-                    .ToList();
-
-                entryNames = fileEntries
-                    .Select(e => e.Key!.Replace('\\', '/').TrimStart('/'))
-                    .ToList();
-
-                var metadataEntry = fileEntries.FirstOrDefault(e =>
-                    Path.GetFileName(e.Key!.Replace('\\', '/'))
-                        .Equals("metadata.txt", StringComparison.OrdinalIgnoreCase));
-                if (metadataEntry != null)
-                {
-                    using var entryStream = metadataEntry.OpenEntryStream();
-                    using var reader = new StreamReader(entryStream);
-                    metadataText = reader.ReadToEnd();
+                    metadataText = DecodeTextSmart(bytes);
                 }
             }
 
@@ -167,21 +137,35 @@ public sealed partial class PackageScanner
         }
     }
 
+    private static string DecodeTextSmart(byte[] bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+
+        try
+        {
+            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(936).GetString(bytes);
+        }
+    }
+
     public static CampaignPackage? InspectDirectory(string dirPath)
     {
         try
         {
             var dirInfo = new DirectoryInfo(dirPath);
-            var metadataFile = Directory.EnumerateFiles(dirPath, "metadata.txt", SearchOption.AllDirectories)
-                .FirstOrDefault();
-
             var relativeEntries = Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories)
                 .Select(f => Path.GetRelativePath(dirPath, f).Replace('\\', '/'))
                 .ToList();
 
-            if (metadataFile != null)
+            var metadataRel = PayloadPathHelper.FindPackageMetadataPath(relativeEntries);
+            if (metadataRel != null)
             {
-                var metadataText = File.ReadAllText(metadataFile);
+                var metadataText = DecodeTextSmart(File.ReadAllBytes(Path.Combine(dirPath, metadataRel.Replace('/', Path.DirectorySeparatorChar))));
                 return BuildCcmPackage(
                     sourcePath: dirPath,
                     isDirectory: true,
@@ -317,7 +301,7 @@ public sealed partial class PackageScanner
         DateTime lastModified,
         List<string> entryPaths)
     {
-        var mapCount = entryPaths.Count(p => p.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase));
+        var mapCount = PayloadPathHelper.CountDistinctMapPayloads(entryPaths);
         if (mapCount == 0)
         {
             var modPkg = new CampaignPackage
@@ -367,7 +351,7 @@ public sealed partial class PackageScanner
 
     private static void PopulateEntryStats(CampaignPackage pkg, List<string> entryPaths)
     {
-        pkg.MapCount = entryPaths.Count(p => p.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase));
+        pkg.MapCount = PayloadPathHelper.CountDistinctMapPayloads(entryPaths);
         pkg.HasLotvPrologue = pkg.HasLotvPrologue || entryPaths.Any(p =>
             p.Contains("voidprologue", StringComparison.OrdinalIgnoreCase) ||
             p.Contains("lotvprologue", StringComparison.OrdinalIgnoreCase));
@@ -391,10 +375,7 @@ public sealed partial class PackageScanner
 
     public static CampaignType InferCampaignFromPaths(IEnumerable<string> entryPaths)
     {
-        var mapPaths = entryPaths
-            .Where(p => p.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
-            .Select(p => p.Replace('\\', '/'))
-            .ToList();
+        var mapPaths = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths);
 
         if (mapPaths.Count == 0)
             return CampaignType.Unknown;

@@ -1,0 +1,215 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+
+namespace Koprulu.Core.Services;
+
+/// <summary>
+/// Wraps the embedded 7-Zip CLI (7z.exe + 7z.dll) so all archive formats (.zip, .7z, .rar)
+/// share native support for legacy GBK/CP936 filenames, Info-ZIP 0x7075 extra fields,
+/// RAR5, and solid LZMA2 archives.
+/// </summary>
+internal static class SevenZipClient
+{
+    private static readonly Lock ToolLock = new();
+    private static string? _cachedExePath;
+
+    private static readonly (string ResourceName, string FileName)[] EmbeddedFiles =
+    [
+        ("Koprulu.Core.Assets.7zip.7z.exe", "7z.exe"),
+        ("Koprulu.Core.Assets.7zip.7z.dll", "7z.dll"),
+        ("Koprulu.Core.Assets.7zip.License.txt", "License.txt"),
+        ("Koprulu.Core.Assets.7zip.readme.txt", "readme.txt")
+    ];
+
+    public static string EnsureToolExtracted()
+    {
+        lock (ToolLock)
+        {
+            if (!string.IsNullOrEmpty(_cachedExePath) && File.Exists(_cachedExePath))
+                return _cachedExePath;
+
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var primaryDir = string.IsNullOrWhiteSpace(localAppData)
+                ? Path.Combine(Path.GetTempPath(), "Koprulu", "tools", "7zip-2409")
+                : Path.Combine(localAppData, "Koprulu", "tools", "7zip-2409");
+
+            try
+            {
+                _cachedExePath = ExtractToolsToDirectory(primaryDir);
+                return _cachedExePath;
+            }
+            catch
+            {
+                var fallbackDir = Path.Combine(Path.GetTempPath(), "Koprulu", "tools", "7zip-2409");
+                _cachedExePath = ExtractToolsToDirectory(fallbackDir);
+                return _cachedExePath;
+            }
+        }
+    }
+
+    private static string ExtractToolsToDirectory(string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+        var assembly = Assembly.GetExecutingAssembly();
+
+        foreach (var (resourceName, fileName) in EmbeddedFiles)
+        {
+            using var resStream = assembly.GetManifestResourceStream(resourceName)
+                ?? throw new InvalidOperationException($"未找到内嵌资源: {resourceName}");
+
+            var destPath = Path.Combine(targetDir, fileName);
+            if (File.Exists(destPath) && new FileInfo(destPath).Length == resStream.Length)
+                continue;
+
+            using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.Read);
+            resStream.CopyTo(fs);
+        }
+
+        return Path.Combine(targetDir, "7z.exe");
+    }
+
+    public static List<string> ListFileEntries(string archivePath)
+    {
+        var exe = EnsureToolExtracted();
+        var psi = CreateStartInfo(exe, ["l", "-slt", "-sccUTF-8", "-ba", "-p", "--", archivePath]);
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        proc.WaitForExit();
+
+        var stdout = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
+
+        if (proc.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"7z 读取压缩包清单失败 (ExitCode={proc.ExitCode}): {stderr.Trim()}");
+        }
+
+        return ParseSltFilePaths(stdout);
+    }
+
+    public static byte[]? ReadEntryBytes(string archivePath, string entryPath)
+    {
+        var exe = EnsureToolExtracted();
+        var psi = CreateStartInfo(exe, ["x", "-so", "-sccUTF-8", "-p", "--", archivePath, entryPath]);
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
+
+        using var ms = new MemoryStream();
+        var copyTask = proc.StandardOutput.BaseStream.CopyToAsync(ms);
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        proc.WaitForExit();
+        copyTask.GetAwaiter().GetResult();
+        _ = stderrTask.GetAwaiter().GetResult();
+
+        return proc.ExitCode == 0 ? ms.ToArray() : null;
+    }
+
+    public static void ExtractAll(string archivePath, string destinationDir, CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(destinationDir);
+        var exe = EnsureToolExtracted();
+        var psi = CreateStartInfo(exe, ["x", "-y", "-sccUTF-8", "-p", $"-o{destinationDir}", "--", archivePath]);
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
+
+        using var reg = ct.Register(() =>
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Ignore kill race
+            }
+        });
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        proc.WaitForExit();
+        ct.ThrowIfCancellationRequested();
+
+        var stdout = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
+
+        if (proc.ExitCode != 0)
+        {
+            var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+            throw new InvalidOperationException(
+                $"7z 解压失败 (ExitCode={proc.ExitCode}): {detail.Trim()}");
+        }
+    }
+
+    private static ProcessStartInfo CreateStartInfo(string exePath, IEnumerable<string> args)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exePath,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        foreach (var arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        return psi;
+    }
+
+    internal static List<string> ParseSltFilePaths(string sltOutput)
+    {
+        var results = new List<string>();
+        string? currentPath = null;
+        bool isFolder = false;
+
+        foreach (var rawLine in sltOutput.Split(['\r', '\n']))
+        {
+            if (string.IsNullOrWhiteSpace(rawLine))
+            {
+                if (!string.IsNullOrEmpty(currentPath) && !isFolder)
+                {
+                    results.Add(currentPath.Replace('\\', '/').TrimStart('/'));
+                }
+                currentPath = null;
+                isFolder = false;
+                continue;
+            }
+
+            if (rawLine.StartsWith("Path = ", StringComparison.Ordinal))
+            {
+                currentPath = rawLine["Path = ".Length..];
+            }
+            else if (rawLine.StartsWith("Folder = +", StringComparison.Ordinal))
+            {
+                isFolder = true;
+            }
+            else if (rawLine.StartsWith("Attributes = ", StringComparison.Ordinal))
+            {
+                var attr = rawLine["Attributes = ".Length..];
+                if (attr.StartsWith('D'))
+                    isFolder = true;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(currentPath) && !isFolder)
+        {
+            results.Add(currentPath.Replace('\\', '/').TrimStart('/'));
+        }
+
+        return results;
+    }
+}

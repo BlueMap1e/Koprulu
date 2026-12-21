@@ -374,6 +374,202 @@ public sealed class KopruluTests : IDisposable
         Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\nova\nova02.SC2Map")));
     }
 
+    [Fact]
+    public async Task ScannerAndInstaller_DecodeGbkMetadataContentAndSpacesInPath()
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var gbk = System.Text.Encoding.GetEncoding(936);
+
+        var libDir = Path.Combine(_tempRoot, "Lib With Spaces");
+        Directory.CreateDirectory(libDir);
+        var zipPath = Path.Combine(libDir, "中文 GBK 战役包 (CCM).zip");
+
+        using (var s = new FileStream(zipPath, FileMode.Create))
+        using (var a = new ZipArchive(s, ZipArchiveMode.Create, leaveOpen: false, entryNameEncoding: gbk))
+        {
+            var metaEntry = a.CreateEntry("metadata.txt");
+            using (var metaStream = metaEntry.Open())
+            {
+                var metaBytes = gbk.GetBytes("title=自由之翼测试版\nauthor=测试作者\ncampaign=WoL\nversion=2.1\n");
+                metaStream.Write(metaBytes);
+            }
+
+            foreach (var (name, content) in new Dictionary<string, string>
+            {
+                ["thanson01.SC2Map"] = "map-gbk",
+                ["中文依赖模组.SC2Mod"] = "mod-gbk"
+            })
+            {
+                using var w = new StreamWriter(a.CreateEntry(name).Open());
+                w.Write(content);
+            }
+        }
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.Equal("自由之翼测试版", pkg.Title);
+        Assert.Equal("测试作者", pkg.Author);
+        Assert.Equal(CampaignType.WoL, pkg.Campaign);
+        Assert.Contains("中文依赖模组.SC2Mod", pkg.ModDependencies);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var active = await installer.InstallAsync(pkg, sc2Dir);
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\中文依赖模组.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Contains("中文依赖模组.SC2Mod", active.InstalledMods);
+    }
+
+    [Fact]
+    public async Task ScannerAndInstaller_HandleExpandedSc2MapDirectoryTrees()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibExpandedMaps");
+        Directory.CreateDirectory(libDir);
+        var zipPath = CreateZipIn(libDir, "ExpandedLotV(非CCM).zip", new Dictionary<string, string>
+        {
+            ["CustomWrapper/paiur01.SC2Map/Base.SC2Data/GameData/UnitData.xml"] = "<Catalog/>",
+            ["CustomWrapper/paiur01.SC2Map/DocumentInfo"] = "<DocInfo/>",
+            ["CustomWrapper/paiur02.SC2Map/MapScript.galaxy"] = "void Init(){}",
+            ["CustomWrapper/Mods/ExpandedMod.SC2Mod/Base.SC2Data/AbilData.xml"] = "<Catalog/>"
+        });
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.False(pkg.IsModPatch);
+        Assert.Equal(CampaignType.LotV, pkg.Campaign);
+        Assert.Equal(2, pkg.MapCount);
+        Assert.Contains("ExpandedMod.SC2Mod", pkg.ModDependencies);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var active = await installer.InstallAsync(pkg, sc2Dir);
+
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\void\paiur01.SC2Map\Base.SC2Data\GameData\UnitData.xml")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\void\paiur01.SC2Map\DocumentInfo")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\void\paiur02.SC2Map\MapScript.galaxy")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\ExpandedMod.SC2Mod\Base.SC2Data\AbilData.xml")));
+        Assert.Contains("ExpandedMod.SC2Mod", active.InstalledMods);
+    }
+
+    [Fact]
+    public async Task ScannerAndInstaller_IgnorePayloadMetadataAndPreservePrologueAndNestedMods()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibNested");
+        Directory.CreateDirectory(libDir);
+        CreateZipIn(libDir, "NestedLotV.zip", new Dictionary<string, string>
+        {
+            ["Outer/Sub/metadata.txt"] = "title=虚空嵌套包\nauthor=Tester\ncampaign=LotV\nversion=1.0\n",
+            ["Outer/Sub/paiur01.SC2Map/metadata.txt"] = "title=WRONG_INNER_META\ncampaign=WoL\n",
+            ["Outer/Sub/paiur01.SC2Map/MapScript.galaxy"] = "map",
+            ["Outer/Sub/lotvprologue/pprologue01.SC2Map"] = "prologue",
+            ["Outer/Sub/Mods/Alenger/1钢铁.SC2Mod/Base.SC2Data/UnitData.xml"] = "nested-mod"
+        });
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.Equal(PackageFormat.Ccm, pkg.Format);
+        Assert.Equal("虚空嵌套包", pkg.Title);
+        Assert.Equal(CampaignType.LotV, pkg.Campaign);
+        Assert.True(pkg.HasLotvPrologue);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var state = new Dictionary<CampaignType, ActiveCampaignInfo>();
+        state[CampaignType.LotV] = await installer.InstallAsync(pkg, sc2Dir, state);
+
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\void\paiur01.SC2Map\MapScript.galaxy")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\voidprologue\pprologue01.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\Alenger\1钢铁.SC2Mod\Base.SC2Data\UnitData.xml")));
+        Assert.Contains(@"Alenger\1钢铁.SC2Mod", state[CampaignType.LotV].InstalledMods);
+
+        // Restoring LotV must clean up nested mod and prologue
+        await installer.RestoreDefaultAsync(CampaignType.LotV, sc2Dir, state);
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\voidprologue\pprologue01.SC2Map")));
+        Assert.False(Directory.Exists(Path.Combine(sc2Dir, @"Mods\Alenger\1钢铁.SC2Mod")));
+    }
+
+    [Fact]
+    public async Task Installer_PreservesHotsEvolutionSubdirAndHandlesFileToFolderModConflict()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibEvoAndConflict");
+        Directory.CreateDirectory(libDir);
+
+        var packA = CreateZipIn(libDir, "HotS_Evo.zip", new Dictionary<string, string>
+        {
+            ["evolution/zevolutionzergling.SC2Map"] = "evo",
+            ["zchar01.SC2Map"] = "char01",
+            ["Mods/SharedConflict.SC2Mod"] = "file-mod"
+        });
+
+        var packB = CreateZipIn(libDir, "HotS_FolderMod.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/swarm/zchar01.SC2Map"] = "char01-b",
+            ["Mods/SharedConflict.SC2Mod/Base.SC2Data/Data.xml"] = "folder-mod"
+        });
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+        var pkgA = pkgs.Single(p => p.SourcePath == packA);
+        var pkgB = pkgs.Single(p => p.SourcePath == packB);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var state = new Dictionary<CampaignType, ActiveCampaignInfo>();
+
+        state[CampaignType.HotS] = await installer.InstallAsync(pkgA, sc2Dir, state);
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\swarm\evolution\zevolutionzergling.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\SharedConflict.SC2Mod")));
+
+        // Switch to packB where SharedConflict.SC2Mod is a folder instead of a file
+        state[CampaignType.HotS] = await installer.InstallAsync(pkgB, sc2Dir, state);
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\SharedConflict.SC2Mod")));
+        Assert.True(Directory.Exists(Path.Combine(sc2Dir, @"Mods\SharedConflict.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\SharedConflict.SC2Mod\Base.SC2Data\Data.xml")));
+    }
+
+    [Fact]
+    public async Task Scanner_IgnoresCorruptedArchiveWithoutCrashing()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibCorrupt");
+        Directory.CreateDirectory(libDir);
+        await File.WriteAllTextAsync(Path.Combine(libDir, "Broken.zip"), "not-a-valid-zip-archive");
+        CreateZipIn(libDir, "ValidWoL.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "ok"
+        });
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+        var valid = Assert.Single(pkgs);
+        Assert.Equal("ValidWoL", valid.Title);
+    }
+
+    private static string CreateZipIn(string dir, string fileName, Dictionary<string, string> files)
+    {
+        var path = Path.Combine(dir, fileName);
+        using var stream = new FileStream(path, FileMode.Create);
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
+        foreach (var (entryName, content) in files)
+        {
+            var entry = archive.CreateEntry(entryName);
+            using var writer = new StreamWriter(entry.Open());
+            writer.Write(content);
+        }
+        return path;
+    }
+
     private string CreateZip(string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(_tempRoot, fileName);
