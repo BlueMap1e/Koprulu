@@ -510,8 +510,7 @@ public sealed class CampaignInstaller
         CancellationToken ct,
         bool modsOnly = false)
     {
-        using var stream = new FileStream(package.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+        using var archive = ZipArchiveHelper.OpenRead(package.SourcePath);
 
         var fileEntries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
         if (fileEntries.Count == 0) return [];

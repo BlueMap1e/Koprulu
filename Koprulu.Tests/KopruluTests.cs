@@ -332,6 +332,48 @@ public sealed class KopruluTests : IDisposable
         Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\VoicePatch.SC2Mod\Base.SC2Data")));
     }
 
+    [Fact]
+    public async Task ScannerAndInstaller_DecodeGbkZipEntryNamesWithoutGarbling()
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var gbk = System.Text.Encoding.GetEncoding(936);
+
+        var libDir = Path.Combine(_tempRoot, "LibGbk");
+        Directory.CreateDirectory(libDir);
+        var zipPath = Path.Combine(libDir, "特战队的隐秘行动1.3(CCM).zip");
+
+        using (var s = new FileStream(zipPath, FileMode.Create))
+        using (var a = new ZipArchive(s, ZipArchiveMode.Create, leaveOpen: false, entryNameEncoding: gbk))
+        {
+            foreach (var (name, content) in new Dictionary<string, string>
+            {
+                ["metadata.txt"] = "title=特战队的隐秘行动\nauthor=HTXL\ncampaign=NCO\nversion=1.3",
+                ["nova02.SC2Map"] = "map-data",
+                ["特战队的隐秘行动.SC2Mod"] = "mod-data"
+            })
+            {
+                var entry = a.CreateEntry(name);
+                using var w = new StreamWriter(entry.Open());
+                w.Write(content);
+            }
+        }
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.Contains("特战队的隐秘行动.SC2Mod", pkg.ModDependencies);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var active = await installer.InstallAsync(pkg, sc2Dir);
+
+        Assert.Contains("特战队的隐秘行动.SC2Mod", active.InstalledMods);
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\特战队的隐秘行动.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\Campaign\nova\nova02.SC2Map")));
+    }
+
     private string CreateZip(string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(_tempRoot, fileName);

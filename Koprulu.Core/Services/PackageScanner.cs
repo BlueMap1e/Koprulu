@@ -106,7 +106,8 @@ public sealed partial class PackageScanner
 
             if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+                stream.Dispose();
+                using var archive = ZipArchiveHelper.OpenRead(archivePath);
                 entryNames = archive.Entries
                     .Where(e => !string.IsNullOrEmpty(e.Name))
                     .Select(e => e.FullName.Replace('\\', '/'))
