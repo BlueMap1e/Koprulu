@@ -323,16 +323,44 @@ public sealed partial class PackageScanner
             return modPkg.ModDependencies.Count > 0 ? modPkg : null;
         }
 
+        var title = CleanTitleFromPath(sourcePath);
         var inferredCampaign = InferCampaignFromPaths(entryPaths);
         if (inferredCampaign == CampaignType.Unknown)
         {
-            inferredCampaign = InferCampaignFromName(CleanTitleFromPath(sourcePath));
+            inferredCampaign = InferCampaignFromName(title);
+        }
+
+        if (PayloadPathHelper.TryDetectLauncherLayout(
+                entryPaths,
+                IsCanonicalCampaignMapName,
+                out var mapsSubdir,
+                out var launcherMapRel))
+        {
+            var launcherPkg = new CampaignPackage
+            {
+                Id = sourcePath,
+                Title = title,
+                Author = "启动器战役包",
+                Version = "-",
+                Description = $"独立启动器战役（部署至 Maps/{mapsSubdir} 与 Mods/，不覆盖原版四大战役，通过 {Path.GetFileName(launcherMapRel)} 直接启动）。",
+                Format = PackageFormat.Standard,
+                Kind = PackageKind.LauncherCampaign,
+                SourcePath = sourcePath,
+                IsDirectory = isDirectory,
+                SizeBytes = sizeBytes,
+                LastModified = lastModified,
+                Campaign = inferredCampaign,
+                MapsSubdir = mapsSubdir,
+                LauncherMapRelativePath = launcherMapRel
+            };
+            PopulateEntryStats(launcherPkg, entryPaths);
+            return launcherPkg;
         }
 
         var pkg = new CampaignPackage
         {
             Id = sourcePath,
-            Title = CleanTitleFromPath(sourcePath),
+            Title = title,
             Author = "非 CCM 标准包",
             Version = "-",
             Description = "通过目录结构自动识别的非 CCM 战役包（保留原压缩包，不修改源文件）。",
@@ -401,21 +429,46 @@ public sealed partial class PackageScanner
         foreach (var p in mapPaths)
         {
             var name = Path.GetFileNameWithoutExtension(p).ToLowerInvariant();
-            if (name.StartsWith("nova")) return CampaignType.NCO;
-            if (name.StartsWith("zchar") || name.StartsWith("zexpedition") || name.StartsWith("zevolution") ||
-                name.StartsWith("zhybrid") || name.StartsWith("zkorhal") || name.StartsWith("zlab") ||
-                name.StartsWith("zspace") || name.StartsWith("zzerus"))
-                return CampaignType.HotS;
-            if (name.StartsWith("paiur") || name.StartsWith("pkorhal") || name.StartsWith("pmoebius") ||
-                name.StartsWith("ppurifier") || name.StartsWith("pshakuras") || name.StartsWith("ptaldarim") ||
-                name.StartsWith("pulnar") || name.StartsWith("pprologue"))
-                return CampaignType.LotV;
-            if (name.StartsWith("thanson") || name.StartsWith("thorner") || name.StartsWith("traynor") ||
-                name.StartsWith("ttosh") || name.StartsWith("ttychus") || name.StartsWith("tvalerian") ||
-                name.StartsWith("tzeratul"))
-                return CampaignType.WoL;
+            var canonical = InferCampaignFromCanonicalMapName(name);
+            if (canonical != CampaignType.Unknown)
+                return canonical;
         }
 
+        // 3. Fallback: Launcher / race-swap campaign folder & map naming conventions
+        foreach (var p in mapPaths)
+        {
+            var lowerPath = p.ToLowerInvariant();
+            if (lowerPath.Contains("wingsofliberty") || lowerPath.Contains("wolpe") || lowerPath.Contains("wolze") || lowerPath.Contains("wolte"))
+                return CampaignType.WoL;
+            if (lowerPath.Contains("heartoftheswarm") || lowerPath.Contains("hotste") || lowerPath.Contains("hotspe"))
+                return CampaignType.HotS;
+            if (lowerPath.Contains("legacyofthevoid") || lowerPath.Contains("lotvte") || lowerPath.Contains("lotvze") || lowerPath.Contains("lotvpe"))
+                return CampaignType.LotV;
+            if (lowerPath.Contains("covertops") || Regex.IsMatch(Path.GetFileNameWithoutExtension(lowerPath), @"^(?:launcher)?[kp]co\d*$"))
+                return CampaignType.NCO;
+        }
+
+        return CampaignType.Unknown;
+    }
+
+    private static bool IsCanonicalCampaignMapName(string mapNameWithoutExtension) =>
+        InferCampaignFromCanonicalMapName(mapNameWithoutExtension.ToLowerInvariant()) != CampaignType.Unknown;
+
+    private static CampaignType InferCampaignFromCanonicalMapName(string lowerName)
+    {
+        if (lowerName.StartsWith("nova")) return CampaignType.NCO;
+        if (lowerName.StartsWith("zchar") || lowerName.StartsWith("zexpedition") || lowerName.StartsWith("zevolution") ||
+            lowerName.StartsWith("zhybrid") || lowerName.StartsWith("zkorhal") || lowerName.StartsWith("zlab") ||
+            lowerName.StartsWith("zspace") || lowerName.StartsWith("zzerus"))
+            return CampaignType.HotS;
+        if (lowerName.StartsWith("paiur") || lowerName.StartsWith("pkorhal") || lowerName.StartsWith("pmoebius") ||
+            lowerName.StartsWith("ppurifier") || lowerName.StartsWith("pshakuras") || lowerName.StartsWith("ptaldarim") ||
+            lowerName.StartsWith("pulnar") || lowerName.StartsWith("pprologue"))
+            return CampaignType.LotV;
+        if (lowerName.StartsWith("thanson") || lowerName.StartsWith("thorner") || lowerName.StartsWith("traynor") ||
+            lowerName.StartsWith("ttosh") || lowerName.StartsWith("ttychus") || lowerName.StartsWith("tvalerian") ||
+            lowerName.StartsWith("tzeratul"))
+            return CampaignType.WoL;
         return CampaignType.Unknown;
     }
 
@@ -431,7 +484,7 @@ public sealed partial class PackageScanner
             return CampaignType.HotS;
         if (lower.Contains("虚空之遗") || Regex.IsMatch(lower, @"\blotv\b") || lower.Contains("legacy of the void"))
             return CampaignType.LotV;
-        if (lower.Contains("诺娃") || Regex.IsMatch(lower, @"\bnco\b") || lower.Contains("nova covert"))
+        if (lower.Contains("诺娃") || lower.Contains("隐秘行动") || Regex.IsMatch(lower, @"\bnco\b") || lower.Contains("nova covert") || lower.Contains("covert ops"))
             return CampaignType.NCO;
 
         return CampaignType.Unknown;

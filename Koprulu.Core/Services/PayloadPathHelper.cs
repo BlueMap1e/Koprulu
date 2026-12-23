@@ -83,4 +83,119 @@ internal static class PayloadPathHelper
         }
         return [.. mapRoots];
     }
+
+    /// <summary>
+    /// Detects non-campaign <c>Maps/&lt;subdir&gt;/</c> launcher campaign layouts (e.g., Synergy race-swap packs)
+    /// and selects the primary subdir and entry <c>.SC2Map</c> relative to <c>Maps/</c>.
+    /// </summary>
+    public static bool TryDetectLauncherLayout(
+        IEnumerable<string> normalizedPaths,
+        Func<string, bool> isCanonicalCampaignMapName,
+        out string mapsSubdir,
+        out string launcherMapRelativePath)
+    {
+        mapsSubdir = string.Empty;
+        launcherMapRelativePath = string.Empty;
+
+        var pathList = normalizedPaths as IReadOnlyCollection<string> ?? [.. normalizedPaths];
+        var mapRoots = ExtractDistinctMapPayloadPaths(pathList);
+        if (mapRoots.Count == 0)
+            return false;
+
+        // If any map lives under Maps/campaign/, treat as a standard campaign replacement package.
+        if (mapRoots.Any(p => ContainsMapsSubdir(p, "campaign")))
+            return false;
+
+        var mapsBySubdir = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mapRoot in mapRoots)
+        {
+            if (!TryGetRelativePathUnderMaps(mapRoot, out var subdir, out var relUnderMaps))
+                continue;
+
+            if (subdir.Equals("campaign", StringComparison.OrdinalIgnoreCase) ||
+                subdir.Equals("CustomCampaigns", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!mapsBySubdir.TryGetValue(subdir, out var list))
+            {
+                list = [];
+                mapsBySubdir[subdir] = list;
+            }
+            list.Add(relUnderMaps);
+        }
+
+        if (mapsBySubdir.Count == 0)
+            return false;
+
+        bool hasMapCache = pathList.Any(p =>
+            Path.GetFileName(p).Equals("map_cache.json", StringComparison.OrdinalIgnoreCase) &&
+            TryGetRelativePathUnderMaps(p, out var sd, out _) &&
+            mapsBySubdir.ContainsKey(sd));
+
+        var allRelMaps = mapsBySubdir.Values.SelectMany(v => v).ToList();
+        bool hasLauncherNamedMap = allRelMaps.Any(r =>
+            Path.GetFileNameWithoutExtension(r).Contains("launcher", StringComparison.OrdinalIgnoreCase));
+        bool hasCanonicalMap = allRelMaps.Any(r =>
+            isCanonicalCampaignMapName(Path.GetFileNameWithoutExtension(r)));
+
+        if (!hasLauncherNamedMap && !hasMapCache && hasCanonicalMap)
+            return false;
+
+        var bestGroup = mapsBySubdir
+            .OrderByDescending(kvp => kvp.Value.Any(r => Path.GetFileNameWithoutExtension(r).StartsWith("launcher", StringComparison.OrdinalIgnoreCase)))
+            .ThenByDescending(kvp => kvp.Value.Any(r => Path.GetFileNameWithoutExtension(r).Contains("launcher", StringComparison.OrdinalIgnoreCase)))
+            .ThenByDescending(kvp => kvp.Value.Count)
+            .ThenBy(kvp => kvp.Key, StringComparer.OrdinalIgnoreCase)
+            .First();
+
+        mapsSubdir = bestGroup.Key;
+        launcherMapRelativePath = bestGroup.Value
+            .OrderByDescending(r => Path.GetFileNameWithoutExtension(r).StartsWith("launcher", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(r => Path.GetFileNameWithoutExtension(r).Contains("launcher", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(r =>
+            {
+                var n = Path.GetFileNameWithoutExtension(r);
+                return n.Contains("hub", StringComparison.OrdinalIgnoreCase)
+                       || n.Contains("menu", StringComparison.OrdinalIgnoreCase)
+                       || n.Contains("start", StringComparison.OrdinalIgnoreCase);
+            })
+            .ThenBy(r => r, StringComparer.OrdinalIgnoreCase)
+            .First();
+
+        return true;
+    }
+
+    private static bool ContainsMapsSubdir(string path, string subdirName)
+    {
+        return TryGetRelativePathUnderMaps(path, out var subdir, out _)
+               && subdir.Equals(subdirName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryGetRelativePathUnderMaps(string normalizedPath, out string subdir, out string relUnderMaps)
+    {
+        subdir = string.Empty;
+        relUnderMaps = string.Empty;
+
+        var segments = normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < segments.Length - 2; i++)
+        {
+            if (segments[i].EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase) ||
+                segments[i].EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (segments[i].Equals("Maps", StringComparison.OrdinalIgnoreCase))
+            {
+                subdir = segments[i + 1];
+                if (subdir.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                relUnderMaps = string.Join('/', segments.Skip(i + 1));
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

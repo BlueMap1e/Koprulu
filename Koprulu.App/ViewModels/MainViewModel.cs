@@ -58,13 +58,17 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private string _searchQuery = string.Empty;
     [ObservableProperty] private int _campaignFilterIndex; // 0=All, 1=WoL, 2=HotS, 3=LotV, 4=NCO, 5=Unknown
-    [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM, 3=Mod补丁
+    [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM, 3=Mod补丁, 4=启动器战役
 
     [ObservableProperty] private CampaignPackage? _selectedPackage;
+    [ObservableProperty] private bool _isSelectedNormalCampaign;
     [ObservableProperty] private bool _isSelectedModPatch;
     [ObservableProperty] private bool _isSelectedModInstalled;
+    [ObservableProperty] private bool _isSelectedLauncherCampaign;
+    [ObservableProperty] private bool _isSelectedLauncherInstalled;
     [ObservableProperty] private bool _isSelectedCampaignUnknown;
     [ObservableProperty] private bool _hasInstalledExtraMods;
+    [ObservableProperty] private bool _hasInstalledLauncherCampaigns;
     [ObservableProperty] private string _editTitle = string.Empty;
     [ObservableProperty] private string _editAuthor = string.Empty;
     [ObservableProperty] private string _editVersion = string.Empty;
@@ -81,6 +85,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public ObservableCollection<CampaignPackage> FilteredPackages { get; } = [];
     public ObservableCollection<ActiveExtraModInfo> InstalledExtraMods { get; } = [];
+    public ObservableCollection<ActiveLauncherCampaignInfo> InstalledLauncherCampaigns { get; } = [];
     public ObservableCollection<string> LibraryPaths { get; } = [];
     public ObservableCollection<string> Logs { get; } = [];
 
@@ -129,6 +134,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         _settingsService.SaveSettings(_settings);
         RefreshExtraMods();
+        RefreshLauncherCampaigns();
         RefreshActiveState();
     }
 
@@ -163,10 +169,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void UpdateSelectedPackageFlags()
     {
-        IsSelectedModPatch = SelectedPackage?.IsModPatch == true;
-        IsSelectedModInstalled = SelectedPackage is { IsModPatch: true } pkg &&
+        IsSelectedNormalCampaign = SelectedPackage?.Kind == PackageKind.Campaign;
+        IsSelectedModPatch = SelectedPackage?.Kind == PackageKind.ModPatch;
+        IsSelectedModInstalled = SelectedPackage is { Kind: PackageKind.ModPatch } pkg &&
                                  _settings.InstalledExtraMods.Any(m => m.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase));
-        IsSelectedCampaignUnknown = SelectedPackage is { IsModPatch: false, Campaign: CampaignType.Unknown };
+        IsSelectedLauncherCampaign = SelectedPackage?.Kind == PackageKind.LauncherCampaign;
+        IsSelectedLauncherInstalled = SelectedPackage is { Kind: PackageKind.LauncherCampaign } lp &&
+                                      _settings.InstalledLauncherCampaigns.Any(c => c.Id.Equals(lp.Id, StringComparison.OrdinalIgnoreCase));
+        IsSelectedCampaignUnknown = SelectedPackage is { Kind: PackageKind.Campaign, Campaign: CampaignType.Unknown };
     }
 
     private void RefreshExtraMods()
@@ -180,8 +190,20 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateSelectedPackageFlags();
     }
 
-    private IEnumerable<string> GetProtectedExtraModNames() =>
-        _settings.InstalledExtraMods.SelectMany(m => m.InstalledMods);
+    private void RefreshLauncherCampaigns()
+    {
+        InstalledLauncherCampaigns.Clear();
+        foreach (var launcher in _settings.InstalledLauncherCampaigns)
+        {
+            InstalledLauncherCampaigns.Add(launcher);
+        }
+        HasInstalledLauncherCampaigns = InstalledLauncherCampaigns.Count > 0;
+        UpdateSelectedPackageFlags();
+    }
+
+    private IEnumerable<string> GetProtectedModNames() =>
+        _settings.InstalledExtraMods.SelectMany(m => m.InstalledMods)
+            .Concat(_settings.InstalledLauncherCampaigns.SelectMany(c => c.InstalledMods));
 
     private static void ApplyTheme(bool dark)
     {
@@ -256,9 +278,10 @@ public sealed partial class MainViewModel : ObservableObject
                 if (p.Campaign != target) return false;
             }
 
-            if (FormatFilterIndex == 1 && (p.IsModPatch || p.Format != PackageFormat.Ccm)) return false;
-            if (FormatFilterIndex == 2 && (p.IsModPatch || p.Format != PackageFormat.Standard)) return false;
+            if (FormatFilterIndex == 1 && (p.Kind != PackageKind.Campaign || p.Format != PackageFormat.Ccm)) return false;
+            if (FormatFilterIndex == 2 && (p.Kind != PackageKind.Campaign || p.Format != PackageFormat.Standard)) return false;
             if (FormatFilterIndex == 3 && !p.IsModPatch) return false;
+            if (FormatFilterIndex == 4 && !p.IsLauncherCampaign) return false;
 
             return true;
         }).ToList();
@@ -287,7 +310,7 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        if (!target.IsModPatch && target.Campaign == CampaignType.Unknown)
+        if (target.Kind == PackageKind.Campaign && target.Campaign == CampaignType.Unknown)
         {
             // Fallback: if the user already picked a campaign in the editor panel, auto-save it and continue
             if (SelectedPackage == target && (CampaignType)EditCampaignIndex != CampaignType.Unknown)
@@ -306,7 +329,9 @@ public sealed partial class MainViewModel : ObservableObject
             var confirm = MessageBox.Show(
                 target.IsModPatch
                     ? "检测到《星际争霸 II》正在运行，部署 Mod 补丁可能导致文件被占用失败。\n是否仍要继续？"
-                    : "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？",
+                    : target.IsLauncherCampaign
+                        ? "检测到《星际争霸 II》正在运行，部署启动器战役可能导致文件被占用失败。\n是否仍要继续？"
+                        : "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？",
                 "游戏正在运行",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning);
@@ -332,10 +357,19 @@ public sealed partial class MainViewModel : ObservableObject
                 RefreshExtraMods();
                 AppendLog($"已安装 Mod 补丁: {target.Title}（{string.Join(", ", extraInfo.InstalledMods)}）");
             }
+            else if (target.IsLauncherCampaign)
+            {
+                var launcherInfo = await _installer.InstallLauncherCampaignAsync(target, Sc2Path, progress);
+                _settings.InstalledLauncherCampaigns.RemoveAll(c => c.Id.Equals(launcherInfo.Id, StringComparison.OrdinalIgnoreCase));
+                _settings.InstalledLauncherCampaigns.Add(launcherInfo);
+                _settingsService.SaveSettings(_settings);
+                RefreshLauncherCampaigns();
+                AppendLog($"已安装启动器战役: {target.Title}（入口: {launcherInfo.LauncherMapRelativePath}，Mod: {launcherInfo.InstalledMods.Count} 个）");
+            }
             else
             {
                 var activeInfo = await _installer.InstallAsync(
-                    target, Sc2Path, _activeState, progress, protectedMods: GetProtectedExtraModNames());
+                    target, Sc2Path, _activeState, progress, protectedMods: GetProtectedModNames());
                 _activeState[target.Campaign] = activeInfo;
                 _settingsService.SaveActiveState(_activeState);
                 RefreshActiveState();
@@ -376,7 +410,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             var info = await _installer.RestoreDefaultAsync(
-                campaign, Sc2Path, _activeState, progress, protectedMods: GetProtectedExtraModNames());
+                campaign, Sc2Path, _activeState, progress, protectedMods: GetProtectedModNames());
             _activeState[campaign] = info;
             _settingsService.SaveActiveState(_activeState);
             RefreshActiveState();
@@ -467,7 +501,8 @@ public sealed partial class MainViewModel : ObservableObject
             var remaining = _settings.InstalledExtraMods
                 .Where(m => !m.Id.Equals(modInfo.Id, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            await _installer.UninstallExtraModAsync(modInfo, Sc2Path, _activeState, remaining, progress);
+            await _installer.UninstallExtraModAsync(
+                modInfo, Sc2Path, _activeState, remaining, progress, _settings.InstalledLauncherCampaigns);
             _settings.InstalledExtraMods = remaining;
             _settingsService.SaveSettings(_settings);
             RefreshExtraMods();
@@ -483,6 +518,97 @@ public sealed partial class MainViewModel : ObservableObject
         {
             IsBusy = false;
         }
+    }
+
+    [RelayCommand]
+    private async Task UninstallSelectedLauncherCampaignAsync()
+    {
+        if (SelectedPackage == null) return;
+        var info = _settings.InstalledLauncherCampaigns.FirstOrDefault(
+            c => c.Id.Equals(SelectedPackage.Id, StringComparison.OrdinalIgnoreCase));
+        if (info != null)
+        {
+            await UninstallLauncherCampaignAsync(info);
+        }
+    }
+
+    [RelayCommand]
+    private async Task UninstallLauncherCampaignAsync(ActiveLauncherCampaignInfo? launcherInfo)
+    {
+        if (launcherInfo == null || IsBusy || !IsSc2PathValid) return;
+
+        if (StarCraftLocator.IsStarCraftRunning())
+        {
+            MessageBox.Show("请先关闭《星际争霸 II》再卸载启动器战役。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        IsBusy = true;
+        ProgressPercentage = 0;
+        var progress = new Progress<InstallProgress>(p =>
+        {
+            ProgressPercentage = p.Percentage;
+            StatusMessage = p.Message;
+        });
+
+        try
+        {
+            var remaining = _settings.InstalledLauncherCampaigns
+                .Where(c => !c.Id.Equals(launcherInfo.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            await _installer.UninstallLauncherCampaignAsync(
+                launcherInfo, Sc2Path, _activeState, _settings.InstalledExtraMods, remaining, progress);
+            _settings.InstalledLauncherCampaigns = remaining;
+            _settingsService.SaveSettings(_settings);
+            RefreshLauncherCampaigns();
+            AppendLog($"已卸载启动器战役: {launcherInfo.Title}");
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"卸载失败: {ex.Message}";
+            AppendLog($"卸载启动器战役失败: {ex.Message}");
+            MessageBox.Show(ex.Message, "卸载失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private void LaunchSelectedLauncherCampaign()
+    {
+        if (SelectedPackage == null) return;
+        var info = _settings.InstalledLauncherCampaigns.FirstOrDefault(
+            c => c.Id.Equals(SelectedPackage.Id, StringComparison.OrdinalIgnoreCase));
+        if (info != null)
+        {
+            LaunchLauncherCampaign(info);
+        }
+    }
+
+    [RelayCommand]
+    private void LaunchLauncherCampaign(ActiveLauncherCampaignInfo? launcherInfo)
+    {
+        if (launcherInfo == null) return;
+        if (!IsSc2PathValid)
+        {
+            MessageBox.Show("请先设置有效的《星际争霸 II》目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!StarCraftLocator.LaunchMap(Sc2Path, launcherInfo.LauncherMapRelativePath))
+        {
+            MessageBox.Show(
+                $"未找到启动器地图 Maps\\{launcherInfo.LauncherMapRelativePath} 或 SC2Switcher，请尝试重新安装该启动器战役。",
+                "启动失败",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        StatusMessage = $"已通过 SC2Switcher 启动: {launcherInfo.Title}";
+        AppendLog($"已启动启动器战役: {launcherInfo.Title}（{launcherInfo.LauncherMapRelativePath}）");
     }
 
     [RelayCommand]
@@ -515,7 +641,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             int count = await Task.Run(() =>
-                CampaignInstaller.ArchiveUnusedMods(Sc2Path, _activeState, GetProtectedExtraModNames()));
+                CampaignInstaller.ArchiveUnusedMods(Sc2Path, _activeState, GetProtectedModNames()));
             StatusMessage = count > 0
                 ? $"已将 {count} 个未使用的 .SC2Mod 移至 Mods\\.disabled"
                 : "Mods 目录很干净，没有需要停用的旧 Mod";

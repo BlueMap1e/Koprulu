@@ -16,7 +16,8 @@ public enum PackageFormat
 public enum PackageKind
 {
     Campaign,
-    ModPatch
+    ModPatch,
+    LauncherCampaign
 }
 
 public sealed class CampaignPackage
@@ -30,17 +31,23 @@ public sealed class CampaignPackage
     public PackageFormat Format { get; init; }
     public PackageKind Kind { get; init; } = PackageKind.Campaign;
     public bool IsModPatch => Kind == PackageKind.ModPatch;
+    public bool IsLauncherCampaign => Kind == PackageKind.LauncherCampaign;
     public string SourcePath { get; init; } = string.Empty;
     public bool IsDirectory { get; init; }
     public bool HasLotvPrologue { get; set; }
     public int MapCount { get; set; }
+    public string? MapsSubdir { get; set; }
+    public string? LauncherMapRelativePath { get; set; }
     public List<string> ModDependencies { get; init; } = new();
     public long SizeBytes { get; init; }
     public DateTime LastModified { get; init; }
 
-    public string FormatBadge => IsModPatch
-        ? "Mod补丁"
-        : (Format == PackageFormat.Ccm ? "CCM" : "非CCM");
+    public string FormatBadge => Kind switch
+    {
+        PackageKind.ModPatch => "Mod补丁",
+        PackageKind.LauncherCampaign => "启动器",
+        _ => Format == PackageFormat.Ccm ? "CCM" : "非CCM"
+    };
     public string SourceKindLabel => IsDirectory
         ? "文件夹"
         : (Path.GetExtension(SourcePath).TrimStart('.') is { Length: > 0 } ext

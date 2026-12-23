@@ -106,6 +106,7 @@ public sealed class FormatBadgeBrushConverter : IValueConverter
 {
     private static readonly SolidColorBrush CcmBrush = new(Color.FromArgb(65, 56, 189, 248));
     private static readonly SolidColorBrush StdBrush = new(Color.FromArgb(65, 245, 158, 11));
+    private static readonly SolidColorBrush LauncherBrush = new(Color.FromArgb(65, 16, 185, 129));
     private static readonly SolidColorBrush DefaultBrush = new(Color.FromArgb(45, 148, 163, 184));
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
@@ -115,6 +116,7 @@ public sealed class FormatBadgeBrushConverter : IValueConverter
         {
             "CCM" => CcmBrush,
             "非CCM" => StdBrush,
+            "启动器" => LauncherBrush,
             _ => DefaultBrush
         };
     }

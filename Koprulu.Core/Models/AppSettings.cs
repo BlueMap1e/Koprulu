@@ -18,6 +18,19 @@ public sealed class ActiveExtraModInfo
     public List<string> InstalledMods { get; set; } = [];
 }
 
+public sealed class ActiveLauncherCampaignInfo
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public CampaignType Campaign { get; set; } = CampaignType.Unknown;
+    public string SourcePath { get; set; } = string.Empty;
+    public string MapsSubdir { get; set; } = string.Empty;
+    public string LauncherMapRelativePath { get; set; } = string.Empty;
+    public DateTime ActivatedAt { get; set; }
+    public List<string> InstalledMaps { get; set; } = [];
+    public List<string> InstalledMods { get; set; } = [];
+}
+
 public sealed class AppSettings
 {
     public string StarCraft2Path { get; set; } = string.Empty;
@@ -25,6 +38,7 @@ public sealed class AppSettings
     public bool DarkTheme { get; set; } = true;
     public Dictionary<string, PackageOverride> Overrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<ActiveExtraModInfo> InstalledExtraMods { get; set; } = [];
+    public List<ActiveLauncherCampaignInfo> InstalledLauncherCampaigns { get; set; } = [];
 }
 
 public sealed class ActiveCampaignInfo

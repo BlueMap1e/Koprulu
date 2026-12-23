@@ -107,4 +107,44 @@ public static class StarCraftLocator
         });
         return true;
     }
+
+    public static string? ResolveSwitcherPath(string sc2RootPath)
+    {
+        var x64 = Path.Combine(sc2RootPath, @"Support64\SC2Switcher_x64.exe");
+        if (File.Exists(x64))
+            return x64;
+
+        var x86 = Path.Combine(sc2RootPath, @"Support\SC2Switcher.exe");
+        if (File.Exists(x86))
+            return x86;
+
+        return null;
+    }
+
+    public static bool LaunchMap(string sc2RootPath, string mapRelativeToMapsFolder)
+    {
+        if (string.IsNullOrWhiteSpace(sc2RootPath) || string.IsNullOrWhiteSpace(mapRelativeToMapsFolder))
+            return false;
+
+        var mapPath = Path.Combine(
+            sc2RootPath,
+            "Maps",
+            mapRelativeToMapsFolder.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar));
+        if (!File.Exists(mapPath) && !Directory.Exists(mapPath))
+            return false;
+
+        var switcher = ResolveSwitcherPath(sc2RootPath);
+        if (switcher == null)
+            return false;
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = switcher,
+            WorkingDirectory = sc2RootPath,
+            UseShellExecute = false
+        };
+        psi.ArgumentList.Add(mapPath);
+        Process.Start(psi);
+        return true;
+    }
 }

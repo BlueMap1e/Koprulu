@@ -199,6 +199,62 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
+                        <!-- Installed Launcher Campaigns -->
+                        <StackPanel Margin="0,8,12,8"
+                                    Visibility="{Binding HasInstalledLauncherCampaigns, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="已安装的启动器战役（支持多套并存，不覆盖原版四大战役）"
+                                       FontSize="15"
+                                       FontWeight="SemiBold"
+                                       Margin="0,0,0,8" />
+                            <ItemsControl ItemsSource="{Binding InstalledLauncherCampaigns}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="12,10"
+                                                Margin="0,0,0,6"
+                                                CornerRadius="8"
+                                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                                BorderThickness="1">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0"
+                                                        Width="4"
+                                                        CornerRadius="2"
+                                                        Margin="0,2,10,2"
+                                                        Background="{Binding Campaign, Converter={StaticResource CampaignAccent}}" />
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{Binding LauncherMapRelativePath, StringFormat=入口: Maps\\{0}}"
+                                                               FontSize="11"
+                                                               Opacity="0.65"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <ui:Button Grid.Column="2"
+                                                           Content="启动游玩"
+                                                           Appearance="Primary"
+                                                           Icon="{ui:SymbolIcon Play24}"
+                                                           Padding="12,6"
+                                                           Command="{Binding DataContext.LaunchLauncherCampaignCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                           CommandParameter="{Binding}" />
+                                                <ui:Button Grid.Column="4"
+                                                           Content="卸载"
+                                                           Appearance="Secondary"
+                                                           Padding="12,6"
+                                                           Command="{Binding DataContext.UninstallLauncherCampaignCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                           CommandParameter="{Binding}" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+
                         <!-- Installed Extra Mod Patches -->
                         <StackPanel Margin="0,8,12,8"
                                     Visibility="{Binding HasInstalledExtraMods, Converter={StaticResource BoolToVis}}">
@@ -263,7 +319,7 @@
                             <ColumnDefinition Width="10" />
                             <ColumnDefinition Width="165" />
                             <ColumnDefinition Width="10" />
-                            <ColumnDefinition Width="125" />
+                            <ColumnDefinition Width="135" />
                             <ColumnDefinition Width="10" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="8" />
@@ -288,6 +344,7 @@
                             <ComboBoxItem Content="仅 CCM 包" />
                             <ComboBoxItem Content="仅非 CCM 包" />
                             <ComboBoxItem Content="仅 Mod 补丁" />
+                            <ComboBoxItem Content="仅启动器战役" />
                         </ComboBox>
 
                         <ui:Button Grid.Column="6"
@@ -373,14 +430,14 @@
 
                         <!-- Right Details Panel -->
                         <Border Grid.Column="2"
-                                Padding="16"
+                                Padding="16,14,4,14"
                                 CornerRadius="10"
                                 Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
                                 Visibility="{Binding SelectedPackage, Converter={StaticResource NullToVis}}">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel>
+                                <StackPanel Margin="0,0,12,0">
                                     <TextBlock Text="{Binding SelectedPackage.Title}"
                                                FontSize="18"
                                                FontWeight="Bold"
@@ -390,10 +447,10 @@
                                                FontSize="11"
                                                Opacity="0.55"
                                                TextWrapping="Wrap"
-                                               Margin="0,0,0,12" />
+                                               Margin="0,0,0,10" />
 
-                                    <Border Padding="10,8"
-                                            Margin="0,0,0,10"
+                                    <Border Padding="10,7"
+                                            Margin="0,0,0,8"
                                             CornerRadius="6"
                                             Background="#26FFB900"
                                             BorderBrush="#88FFB900"
@@ -404,12 +461,24 @@
                                                    TextWrapping="Wrap" />
                                     </Border>
 
+                                    <Border Padding="10,7"
+                                            Margin="0,0,0,8"
+                                            CornerRadius="6"
+                                            Background="#2010B981"
+                                            BorderBrush="#8810B981"
+                                            BorderThickness="1"
+                                            Visibility="{Binding IsSelectedLauncherCampaign, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding SelectedPackage.LauncherMapRelativePath, StringFormat=独立启动器战役（不覆盖官方战役），入口：Maps/{0}}"
+                                                   FontSize="12"
+                                                   TextWrapping="Wrap" />
+                                    </Border>
+
                                     <ui:Button Content="激活此战役"
                                                Appearance="Primary"
                                                HorizontalAlignment="Stretch"
                                                Icon="{ui:SymbolIcon Checkmark24}"
-                                               Margin="0,0,0,8"
-                                               Visibility="{Binding IsSelectedModPatch, Converter={StaticResource InvBoolToVis}}"
+                                               Margin="0,0,0,6"
+                                               Visibility="{Binding IsSelectedNormalCampaign, Converter={StaticResource BoolToVis}}"
                                                IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
                                                Command="{Binding InstallPackageCommand}"
                                                CommandParameter="{Binding SelectedPackage}" />
@@ -418,7 +487,7 @@
                                                Appearance="Primary"
                                                HorizontalAlignment="Stretch"
                                                Icon="{ui:SymbolIcon PuzzlePiece24}"
-                                               Margin="0,0,0,8"
+                                               Margin="0,0,0,6"
                                                Visibility="{Binding IsSelectedModPatch, Converter={StaticResource BoolToVis}}"
                                                IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
                                                Command="{Binding InstallPackageCommand}"
@@ -428,27 +497,59 @@
                                                Appearance="Secondary"
                                                HorizontalAlignment="Stretch"
                                                Icon="{ui:SymbolIcon Delete24}"
-                                               Margin="0,0,0,8"
+                                               Margin="0,0,0,6"
                                                Visibility="{Binding IsSelectedModInstalled, Converter={StaticResource BoolToVis}}"
                                                Command="{Binding UninstallSelectedModPatchCommand}" />
 
-                                    <ui:Button Content="打开文件所在位置"
-                                               Appearance="Secondary"
+                                    <ui:Button Content="启动游玩"
+                                               Appearance="Success"
                                                HorizontalAlignment="Stretch"
-                                               Icon="{ui:SymbolIcon Folder24}"
-                                               Margin="0,0,0,16"
-                                               Command="{Binding OpenPackageLocationCommand}" />
+                                               Icon="{ui:SymbolIcon Play24}"
+                                               Margin="0,0,0,6"
+                                               Visibility="{Binding IsSelectedLauncherInstalled, Converter={StaticResource BoolToVis}}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               Command="{Binding LaunchSelectedLauncherCampaignCommand}" />
+
+                                    <ui:Button Content="安装启动器战役"
+                                               Appearance="Primary"
+                                               HorizontalAlignment="Stretch"
+                                               Icon="{ui:SymbolIcon ArrowDownload24}"
+                                               Margin="0,0,0,6"
+                                               Visibility="{Binding IsSelectedLauncherCampaign, Converter={StaticResource BoolToVis}}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               Command="{Binding InstallPackageCommand}"
+                                               CommandParameter="{Binding SelectedPackage}" />
+
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <ui:Button Grid.Column="0"
+                                                   Content="打开文件所在位置"
+                                                   Appearance="Secondary"
+                                                   HorizontalAlignment="Stretch"
+                                                   Icon="{ui:SymbolIcon Folder24}"
+                                                   Command="{Binding OpenPackageLocationCommand}" />
+                                        <ui:Button Grid.Column="1"
+                                                   Content="卸载"
+                                                   Appearance="Secondary"
+                                                   Icon="{ui:SymbolIcon Delete24}"
+                                                   Margin="6,0,0,0"
+                                                   Visibility="{Binding IsSelectedLauncherInstalled, Converter={StaticResource BoolToVis}}"
+                                                   Command="{Binding UninstallSelectedLauncherCampaignCommand}" />
+                                    </Grid>
 
                                     <TextBlock Text="自定义显示信息（不修改原压缩包）"
                                                FontSize="13"
                                                FontWeight="SemiBold"
-                                               Margin="0,0,0,8" />
+                                               Margin="0,0,0,6" />
 
                                     <TextBlock Text="名称" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
-                                    <ui:TextBox Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                                    <ui:TextBox Text="{Binding EditTitle, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,6" />
 
                                     <TextBlock Text="所属战役" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
-                                    <ComboBox SelectedIndex="{Binding EditCampaignIndex}" Margin="0,0,0,8">
+                                    <ComboBox SelectedIndex="{Binding EditCampaignIndex}" Margin="0,0,0,6">
                                         <ComboBoxItem Content="未分类" />
                                         <ComboBoxItem Content="自由之翼 (WoL)" />
                                         <ComboBoxItem Content="虫群之心 (HotS)" />
@@ -456,7 +557,7 @@
                                         <ComboBoxItem Content="诺娃隐秘行动 (NCO)" />
                                     </ComboBox>
 
-                                    <Grid Margin="0,0,0,8">
+                                    <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="8" />
@@ -476,8 +577,8 @@
                                     <ui:TextBox Text="{Binding EditDescription, UpdateSourceTrigger=PropertyChanged}"
                                                 AcceptsReturn="True"
                                                 TextWrapping="Wrap"
-                                                MinHeight="64"
-                                                Margin="0,0,0,10" />
+                                                MinHeight="52"
+                                                Margin="0,0,0,8" />
 
                                     <ui:Button Content="保存自定义信息"
                                                HorizontalAlignment="Stretch"

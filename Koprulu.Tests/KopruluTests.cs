@@ -556,6 +556,103 @@ public sealed class KopruluTests : IDisposable
         Assert.Equal("ValidWoL", valid.Title);
     }
 
+    [Fact]
+    public async Task ScannerAndInstaller_SupportLauncherCampaignsWithSharedModProtection()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibSynergy");
+        Directory.CreateDirectory(libDir);
+
+        var wolpeZip = CreateZipIn(libDir, "自由之翼神族版.zip", new Dictionary<string, string>
+        {
+            ["自由之翼神族版/Maps/wingsoflibertyprotossedition/LauncherWOLPE.SC2Map"] = "launcher-wolpe",
+            ["自由之翼神族版/Maps/wingsoflibertyprotossedition/WOLPE1.SC2Map"] = "map1",
+            ["自由之翼神族版/Maps/wingsoflibertyprotossedition/map_cache.json"] = "{\"version\":\"1.8\"}",
+            ["自由之翼神族版/Mods/[Mod] WOLPE.SC2Mod"] = "mod-wolpe",
+            ["自由之翼神族版/Mods/[Mod] Shared.SC2Mod"] = "mod-shared",
+            ["必读.txt"] = "readme"
+        });
+
+        var pcoZip = CreateZipIn(libDir, "隐秘行动神族版.zip", new Dictionary<string, string>
+        {
+            ["隐秘行动神族版/Maps/protosscovertops/LauncherPCO.SC2Map"] = "launcher-pco",
+            ["隐秘行动神族版/Maps/protosscovertops/PCO1.SC2Map"] = "pco1",
+            ["隐秘行动神族版/Maps/protosscovertops/map_cache.json"] = "{\"version\":\"1.0\"}",
+            ["隐秘行动神族版/Mods/[Mod] Protoss Covert Ops.SC2Mod"] = "mod-pco",
+            ["隐秘行动神族版/Mods/[Mod] Shared.SC2Mod"] = "mod-shared"
+        });
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+        Assert.Equal(2, pkgs.Count);
+
+        var wolpePkg = pkgs.Single(p => p.SourcePath == wolpeZip);
+        Assert.Equal(PackageKind.LauncherCampaign, wolpePkg.Kind);
+        Assert.True(wolpePkg.IsLauncherCampaign);
+        Assert.Equal("启动器", wolpePkg.FormatBadge);
+        Assert.Equal(CampaignType.WoL, wolpePkg.Campaign);
+        Assert.Equal("wingsoflibertyprotossedition", wolpePkg.MapsSubdir);
+        Assert.Equal("wingsoflibertyprotossedition/LauncherWOLPE.SC2Map", wolpePkg.LauncherMapRelativePath);
+        Assert.Equal(2, wolpePkg.MapCount);
+
+        var pcoPkg = pkgs.Single(p => p.SourcePath == pcoZip);
+        Assert.Equal(PackageKind.LauncherCampaign, pcoPkg.Kind);
+        Assert.Equal(CampaignType.NCO, pcoPkg.Campaign);
+        Assert.Equal("protosscovertops", pcoPkg.MapsSubdir);
+        Assert.Equal("protosscovertops/LauncherPCO.SC2Map", pcoPkg.LauncherMapRelativePath);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+        CampaignInstaller.EnsureGameDirectories(sc2Dir);
+
+        // Existing standard campaign map must not be disturbed by launcher installs
+        var existingWol = Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map");
+        await File.WriteAllTextAsync(existingWol, "existing-wol");
+
+        var installer = new CampaignInstaller();
+        var wolpeActive = await installer.InstallLauncherCampaignAsync(wolpePkg, sc2Dir);
+        var pcoActive = await installer.InstallLauncherCampaignAsync(pcoPkg, sc2Dir);
+
+        Assert.True(File.Exists(existingWol));
+        Assert.False(File.Exists(Path.Combine(sc2Dir, "必读.txt")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\wingsoflibertyprotossedition\LauncherWOLPE.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\wingsoflibertyprotossedition\WOLPE1.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\wingsoflibertyprotossedition\map_cache.json")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\protosscovertops\LauncherPCO.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] WOLPE.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] Protoss Covert Ops.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] Shared.SC2Mod")));
+
+        // Archiving unused mods must protect launcher campaign mods
+        int archived = CampaignInstaller.ArchiveUnusedMods(
+            sc2Dir,
+            new Dictionary<CampaignType, ActiveCampaignInfo>(),
+            protectedMods: wolpeActive.InstalledMods.Concat(pcoActive.InstalledMods));
+        Assert.Equal(0, archived);
+
+        // Uninstall WOLPE: removes its Maps subdir and unique mod, keeps Shared.SC2Mod for PCO
+        await installer.UninstallLauncherCampaignAsync(
+            wolpeActive,
+            sc2Dir,
+            remainingLauncherCampaigns: [pcoActive]);
+
+        Assert.False(Directory.Exists(Path.Combine(sc2Dir, @"Maps\wingsoflibertyprotossedition")));
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] WOLPE.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] Shared.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\protosscovertops\LauncherPCO.SC2Map")));
+
+        // Uninstall PCO: removes PCO maps and now-unused Shared.SC2Mod
+        await installer.UninstallLauncherCampaignAsync(
+            pcoActive,
+            sc2Dir,
+            remainingLauncherCampaigns: []);
+
+        Assert.False(Directory.Exists(Path.Combine(sc2Dir, @"Maps\protosscovertops")));
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] Protoss Covert Ops.SC2Mod")));
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] Shared.SC2Mod")));
+        Assert.True(File.Exists(existingWol));
+    }
+
     private static string CreateZipIn(string dir, string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(dir, fileName);
