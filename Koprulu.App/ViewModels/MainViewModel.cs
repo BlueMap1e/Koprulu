@@ -47,6 +47,9 @@ public sealed partial class MainViewModel : ObservableObject
     private Dictionary<CampaignType, ActiveCampaignInfo> _activeState = new();
     private List<CampaignPackage> _allPackages = [];
 
+    public string StorageModeDisplay => _settingsService.ModeDisplayName;
+    public string DataDirectoryPath => _settingsService.DataDirectory;
+
     [ObservableProperty] private int _selectedNavIndex;
     [ObservableProperty] private string _sc2Path = string.Empty;
     [ObservableProperty] private bool _isSc2PathValid;
@@ -58,7 +61,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private string _searchQuery = string.Empty;
     [ObservableProperty] private int _campaignFilterIndex; // 0=All, 1=WoL, 2=HotS, 3=LotV, 4=NCO, 5=Unknown
-    [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM, 3=Mod补丁, 4=启动器战役
+    [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM, 3=Mod补丁, 4=Switcher
 
     [ObservableProperty] private CampaignPackage? _selectedPackage;
     [ObservableProperty] private bool _isSelectedNormalCampaign;
@@ -330,7 +333,7 @@ public sealed partial class MainViewModel : ObservableObject
                 target.IsModPatch
                     ? "检测到《星际争霸 II》正在运行，部署 Mod 补丁可能导致文件被占用失败。\n是否仍要继续？"
                     : target.IsLauncherCampaign
-                        ? "检测到《星际争霸 II》正在运行，部署启动器战役可能导致文件被占用失败。\n是否仍要继续？"
+                        ? "检测到《星际争霸 II》正在运行，部署 Switcher 战役可能导致文件被占用失败。\n是否仍要继续？"
                         : "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？",
                 "游戏正在运行",
                 MessageBoxButton.YesNo,
@@ -364,7 +367,7 @@ public sealed partial class MainViewModel : ObservableObject
                 _settings.InstalledLauncherCampaigns.Add(launcherInfo);
                 _settingsService.SaveSettings(_settings);
                 RefreshLauncherCampaigns();
-                AppendLog($"已安装启动器战役: {target.Title}（入口: {launcherInfo.LauncherMapRelativePath}，Mod: {launcherInfo.InstalledMods.Count} 个）");
+                AppendLog($"已安装 Switcher 战役: {target.Title}（入口: {launcherInfo.LauncherMapRelativePath}，Mod: {launcherInfo.InstalledMods.Count} 个）");
             }
             else
             {
@@ -539,7 +542,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         if (StarCraftLocator.IsStarCraftRunning())
         {
-            MessageBox.Show("请先关闭《星际争霸 II》再卸载启动器战役。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("请先关闭《星际争霸 II》再卸载 Switcher 战役。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -561,12 +564,12 @@ public sealed partial class MainViewModel : ObservableObject
             _settings.InstalledLauncherCampaigns = remaining;
             _settingsService.SaveSettings(_settings);
             RefreshLauncherCampaigns();
-            AppendLog($"已卸载启动器战役: {launcherInfo.Title}");
+            AppendLog($"已卸载 Switcher 战役: {launcherInfo.Title}");
         }
         catch (Exception ex)
         {
             StatusMessage = $"卸载失败: {ex.Message}";
-            AppendLog($"卸载启动器战役失败: {ex.Message}");
+            AppendLog($"卸载 Switcher 战役失败: {ex.Message}");
             MessageBox.Show(ex.Message, "卸载失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -600,7 +603,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!StarCraftLocator.LaunchMap(Sc2Path, launcherInfo.LauncherMapRelativePath))
         {
             MessageBox.Show(
-                $"未找到启动器地图 Maps\\{launcherInfo.LauncherMapRelativePath} 或 SC2Switcher，请尝试重新安装该启动器战役。",
+                $"未找到入口地图 Maps\\{launcherInfo.LauncherMapRelativePath} 或 SC2Switcher，请尝试重新安装该 Switcher 战役。",
                 "启动失败",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -608,7 +611,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         StatusMessage = $"已通过 SC2Switcher 启动: {launcherInfo.Title}";
-        AppendLog($"已启动启动器战役: {launcherInfo.Title}（{launcherInfo.LauncherMapRelativePath}）");
+        AppendLog($"已通过 SC2Switcher 启动: {launcherInfo.Title}（{launcherInfo.LauncherMapRelativePath}）");
     }
 
     [RelayCommand]
@@ -621,6 +624,18 @@ public sealed partial class MainViewModel : ObservableObject
         {
             FileName = "explorer.exe",
             Arguments = $"/select,\"{SelectedPackage.SourcePath}\"",
+            UseShellExecute = true
+        });
+    }
+
+    [RelayCommand]
+    private void OpenDataDirectory()
+    {
+        Directory.CreateDirectory(_settingsService.DataDirectory);
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            Arguments = $"\"{_settingsService.DataDirectory}\"",
             UseShellExecute = true
         });
     }
@@ -740,6 +755,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void AppendLog(string message)
     {
+        AppLogger.WriteLine(_settingsService.LogsDirectory, message);
         var line = $"[{DateTime.Now:HH:mm:ss}] {message}";
         Application.Current?.Dispatcher.Invoke(() => Logs.Insert(0, line));
     }

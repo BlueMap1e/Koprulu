@@ -15,11 +15,29 @@ public sealed class SettingsService
     private readonly string _settingsPath;
     private readonly string _statePath;
 
+    public AppStoragePaths StoragePaths { get; }
+    public string DataDirectory => _appDataDir;
+    public string LogsDirectory => StoragePaths.LogsDirectory;
+    public bool IsPortableMode => StoragePaths.IsPortable;
+    public string ModeDisplayName => StoragePaths.ModeDisplayName;
+
     public SettingsService(string? customAppDataDir = null)
     {
-        _appDataDir = customAppDataDir ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Koprulu");
+        if (!string.IsNullOrWhiteSpace(customAppDataDir))
+        {
+            _appDataDir = customAppDataDir;
+            StoragePaths = new AppStoragePaths(
+                IsPortable: false,
+                ConfigDirectory: customAppDataDir,
+                ToolsDirectory: Path.Combine(customAppDataDir, "tools", "7zip-2409"),
+                LogsDirectory: Path.Combine(customAppDataDir, "logs"));
+        }
+        else
+        {
+            StoragePaths = AppStoragePaths.Resolve();
+            _appDataDir = StoragePaths.ConfigDirectory;
+        }
+
         _settingsPath = Path.Combine(_appDataDir, "settings.json");
         _statePath = Path.Combine(_appDataDir, "active_state.json");
     }

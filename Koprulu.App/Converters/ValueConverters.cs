@@ -116,7 +116,7 @@ public sealed class FormatBadgeBrushConverter : IValueConverter
         {
             "CCM" => CcmBrush,
             "非CCM" => StdBrush,
-            "启动器" => LauncherBrush,
+            "Switcher" => LauncherBrush,
             _ => DefaultBrush
         };
     }

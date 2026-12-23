@@ -201,7 +201,7 @@ public sealed class CampaignInstaller
         CancellationToken ct = default)
     {
         if (!package.IsLauncherCampaign || string.IsNullOrWhiteSpace(package.LauncherMapRelativePath))
-            throw new InvalidOperationException("该包不是有效的启动器战役包。");
+            throw new InvalidOperationException("该包不是有效的 Switcher 独立地图战役包。");
 
         if (!StarCraftLocator.IsValidStarCraftDirectory(sc2RootPath))
             throw new DirectoryNotFoundException($"无效的星际争霸 II 目录: {sc2RootPath}");
@@ -216,9 +216,9 @@ public sealed class CampaignInstaller
                 : DeployArchiveWithResult(package, sc2RootPath, progress, ct, modsOnly: false);
 
             if (deployResult.InstalledMaps.Count == 0)
-                throw new InvalidOperationException("该启动器战役包中未找到可部署的 Maps 子目录地图。");
+                throw new InvalidOperationException("该 Switcher 战役包中未找到可部署的 Maps 子目录地图。");
 
-            progress?.Report(new InstallProgress { Percentage = 100, Message = $"已安装启动器战役: {package.Title}" });
+            progress?.Report(new InstallProgress { Percentage = 100, Message = $"已安装 Switcher 战役: {package.Title}" });
             return new ActiveLauncherCampaignInfo
             {
                 Id = package.Id,
@@ -275,7 +275,7 @@ public sealed class CampaignInstaller
             var modsToKeep = CollectModsToKeep(currentActiveState, activeExtraMods, remainingList);
             DeleteUnusedMods(sc2RootPath, launcherInfo.InstalledMods, modsToKeep);
 
-            progress?.Report(new InstallProgress { Percentage = 100, Message = $"已卸载启动器战役: {launcherInfo.Title}" });
+            progress?.Report(new InstallProgress { Percentage = 100, Message = $"已卸载 Switcher 战役: {launcherInfo.Title}" });
         });
     }
 

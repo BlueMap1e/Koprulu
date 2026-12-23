@@ -340,9 +340,9 @@ public sealed partial class PackageScanner
             {
                 Id = sourcePath,
                 Title = title,
-                Author = "启动器战役包",
+                Author = "SC2Switcher 独立地图",
                 Version = "-",
-                Description = $"独立启动器战役（部署至 Maps/{mapsSubdir} 与 Mods/，不覆盖原版四大战役，通过 {Path.GetFileName(launcherMapRel)} 直接启动）。",
+                Description = $"独立地图战役（部署至 Maps/{mapsSubdir} 与 Mods/，不覆盖原版四大战役，通过 SC2Switcher 启动 {Path.GetFileName(launcherMapRel)}）。",
                 Format = PackageFormat.Standard,
                 Kind = PackageKind.LauncherCampaign,
                 SourcePath = sourcePath,

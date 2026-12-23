@@ -29,10 +29,7 @@ internal static class SevenZipClient
             if (!string.IsNullOrEmpty(_cachedExePath) && File.Exists(_cachedExePath))
                 return _cachedExePath;
 
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            var primaryDir = string.IsNullOrWhiteSpace(localAppData)
-                ? Path.Combine(Path.GetTempPath(), "Koprulu", "tools", "7zip-2409")
-                : Path.Combine(localAppData, "Koprulu", "tools", "7zip-2409");
+            var primaryDir = AppStoragePaths.Resolve().ToolsDirectory;
 
             try
             {

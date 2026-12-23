@@ -588,7 +588,7 @@ public sealed class KopruluTests : IDisposable
         var wolpePkg = pkgs.Single(p => p.SourcePath == wolpeZip);
         Assert.Equal(PackageKind.LauncherCampaign, wolpePkg.Kind);
         Assert.True(wolpePkg.IsLauncherCampaign);
-        Assert.Equal("启动器", wolpePkg.FormatBadge);
+        Assert.Equal("Switcher", wolpePkg.FormatBadge);
         Assert.Equal(CampaignType.WoL, wolpePkg.Campaign);
         Assert.Equal("wingsoflibertyprotossedition", wolpePkg.MapsSubdir);
         Assert.Equal("wingsoflibertyprotossedition/LauncherWOLPE.SC2Map", wolpePkg.LauncherMapRelativePath);
@@ -651,6 +651,44 @@ public sealed class KopruluTests : IDisposable
         Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] Protoss Covert Ops.SC2Mod")));
         Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\[Mod] Shared.SC2Mod")));
         Assert.True(File.Exists(existingWol));
+    }
+
+    [Fact]
+    public void StoragePaths_SwitchesBetweenStandardAndPortableModes()
+    {
+        var roaming = Path.Combine(_tempRoot, "Roaming");
+        var local = Path.Combine(_tempRoot, "Local");
+        var appDir = Path.Combine(_tempRoot, "App");
+        Directory.CreateDirectory(appDir);
+
+        // 1. No marker -> standard %AppData% / %LocalAppData%
+        var std = AppStoragePaths.Resolve(appDir, roaming, local);
+        Assert.False(std.IsPortable);
+        Assert.Equal(Path.Combine(roaming, "Koprulu"), std.ConfigDirectory);
+        Assert.Equal(Path.Combine(local, "Koprulu", "tools", "7zip-2409"), std.ToolsDirectory);
+        Assert.Equal(Path.Combine(roaming, "Koprulu", "logs"), std.LogsDirectory);
+
+        // 2. With Koprulu.portable marker -> portable data\ next to exe
+        var marker = Path.Combine(appDir, AppStoragePaths.PortableMarkerFileName);
+        File.WriteAllText(marker, "portable");
+        var portable = AppStoragePaths.Resolve(appDir, roaming, local);
+        Assert.True(portable.IsPortable);
+        Assert.Equal(Path.Combine(appDir, "data"), portable.ConfigDirectory);
+        Assert.Equal(Path.Combine(appDir, "data", "tools", "7zip-2409"), portable.ToolsDirectory);
+        Assert.Equal(Path.Combine(appDir, "data", "logs"), portable.LogsDirectory);
+
+        // 3. Root settings.json without marker or data\settings.json -> portable in appDir directly
+        File.Delete(marker);
+        File.WriteAllText(Path.Combine(appDir, "settings.json"), "{}");
+        var rootPortable = AppStoragePaths.Resolve(appDir, roaming, local);
+        Assert.True(rootPortable.IsPortable);
+        Assert.Equal(appDir, rootPortable.ConfigDirectory);
+
+        // 4. AppLogger writes daily log file into resolved LogsDirectory
+        AppLogger.WriteLine(portable.LogsDirectory, "测试日志写入");
+        var todayLog = Path.Combine(portable.LogsDirectory, $"koprulu-{DateTime.Now:yyyyMMdd}.log");
+        Assert.True(File.Exists(todayLog));
+        Assert.Contains("测试日志写入", File.ReadAllText(todayLog));
     }
 
     private static string CreateZipIn(string dir, string fileName, Dictionary<string, string> files)

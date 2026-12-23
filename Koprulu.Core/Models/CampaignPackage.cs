@@ -45,7 +45,7 @@ public sealed class CampaignPackage
     public string FormatBadge => Kind switch
     {
         PackageKind.ModPatch => "Mod补丁",
-        PackageKind.LauncherCampaign => "启动器",
+        PackageKind.LauncherCampaign => "Switcher",
         _ => Format == PackageFormat.Ccm ? "CCM" : "非CCM"
     };
     public string SourceKindLabel => IsDirectory

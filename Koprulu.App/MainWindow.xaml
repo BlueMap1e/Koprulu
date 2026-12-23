@@ -202,7 +202,7 @@
                         <!-- Installed Launcher Campaigns -->
                         <StackPanel Margin="0,8,12,8"
                                     Visibility="{Binding HasInstalledLauncherCampaigns, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="已安装的启动器战役（支持多套并存，不覆盖原版四大战役）"
+                            <TextBlock Text="已安装的独立地图战役（SC2Switcher 直启 · 支持多套并存）"
                                        FontSize="15"
                                        FontWeight="SemiBold"
                                        Margin="0,0,0,8" />
@@ -344,7 +344,7 @@
                             <ComboBoxItem Content="仅 CCM 包" />
                             <ComboBoxItem Content="仅非 CCM 包" />
                             <ComboBoxItem Content="仅 Mod 补丁" />
-                            <ComboBoxItem Content="仅启动器战役" />
+                            <ComboBoxItem Content="仅 Switcher 直启" />
                         </ComboBox>
 
                         <ui:Button Grid.Column="6"
@@ -468,7 +468,7 @@
                                             BorderBrush="#8810B981"
                                             BorderThickness="1"
                                             Visibility="{Binding IsSelectedLauncherCampaign, Converter={StaticResource BoolToVis}}">
-                                        <TextBlock Text="{Binding SelectedPackage.LauncherMapRelativePath, StringFormat=独立启动器战役（不覆盖官方战役），入口：Maps/{0}}"
+                                        <TextBlock Text="{Binding SelectedPackage.LauncherMapRelativePath, StringFormat=Switcher 独立地图（不覆盖官方战役），入口：Maps/{0}}"
                                                    FontSize="12"
                                                    TextWrapping="Wrap" />
                                     </Border>
@@ -510,7 +510,7 @@
                                                IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
                                                Command="{Binding LaunchSelectedLauncherCampaignCommand}" />
 
-                                    <ui:Button Content="安装启动器战役"
+                                    <ui:Button Content="安装 Switcher 战役"
                                                Appearance="Primary"
                                                HorizontalAlignment="Stretch"
                                                Icon="{ui:SymbolIcon ArrowDownload24}"
@@ -597,15 +597,15 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                    <StackPanel Grid.Row="0" Margin="0,0,0,10">
                         <TextBlock Text="游戏与战役库设置"
                                    FontSize="20"
                                    FontWeight="SemiBold"
-                                   Margin="0,0,0,12" />
+                                   Margin="0,0,0,10" />
 
                         <!-- SC2 Directory -->
-                        <Border Padding="14"
-                                Margin="0,0,0,10"
+                        <Border Padding="12"
+                                Margin="0,0,0,8"
                                 CornerRadius="8"
                                 Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
@@ -616,7 +616,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="《星际争霸 II》根目录" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                    <TextBlock Text="《星际争霸 II》根目录" FontWeight="SemiBold" Margin="0,0,0,2" />
                                     <TextBlock Text="{Binding Sc2Path}" Opacity="0.75" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <ui:Button Grid.Column="1"
@@ -627,14 +627,14 @@
                         </Border>
 
                         <!-- Library Directories -->
-                        <Border Padding="14"
-                                Margin="0,0,0,10"
+                        <Border Padding="12"
+                                Margin="0,0,0,8"
                                 CornerRadius="8"
                                 Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1">
                             <StackPanel>
-                                <DockPanel Margin="0,0,0,8">
+                                <DockPanel Margin="0,0,0,6">
                                     <TextBlock Text="战役库扫描目录（不会修改或删除原压缩包）"
                                                FontWeight="SemiBold"
                                                VerticalAlignment="Center" />
@@ -648,7 +648,7 @@
                                 <ItemsControl ItemsSource="{Binding LibraryPaths}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <DockPanel Margin="0,3">
+                                            <DockPanel Margin="0,2">
                                                 <ui:Button DockPanel.Dock="Right"
                                                            Content="移除"
                                                            Appearance="Secondary"
@@ -663,9 +663,9 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Theme Switch & Mods Cleanup -->
-                        <Border Padding="14"
-                                Margin="0,0,0,10"
+                        <!-- Mods Cleanup -->
+                        <Border Padding="12"
+                                Margin="0,0,0,8"
                                 CornerRadius="8"
                                 Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
@@ -683,19 +683,54 @@
                             </DockPanel>
                         </Border>
 
-                        <!-- Theme Switch -->
-                        <Border Padding="14"
-                                CornerRadius="8"
-                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1">
-                            <DockPanel>
-                                <TextBlock Text="深色模式" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <ui:ToggleSwitch DockPanel.Dock="Right"
-                                                 HorizontalAlignment="Right"
-                                                 IsChecked="{Binding IsDarkTheme}" />
-                            </DockPanel>
-                        </Border>
+                        <!-- Storage Mode & Theme Switch -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0"
+                                    Padding="12"
+                                    CornerRadius="8"
+                                    Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                        <TextBlock Text="{Binding StorageModeDisplay, StringFormat=配置与日志目录 · {0}}"
+                                                   FontWeight="SemiBold"
+                                                   Margin="0,0,0,2" />
+                                        <TextBlock Text="{Binding DataDirectoryPath}"
+                                                   FontSize="12"
+                                                   Opacity="0.7"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <ui:Button Grid.Column="1"
+                                               Content="打开目录"
+                                               VerticalAlignment="Center"
+                                               Icon="{ui:SymbolIcon FolderOpen24}"
+                                               Command="{Binding OpenDataDirectoryCommand}" />
+                                </Grid>
+                            </Border>
+
+                            <Border Grid.Column="2"
+                                    Padding="14,12"
+                                    CornerRadius="8"
+                                    Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="深色模式" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <ui:ToggleSwitch IsChecked="{Binding IsDarkTheme}" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
                     </StackPanel>
 
                     <!-- Activity Log -->

@@ -12,6 +12,9 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <AssemblyName>Koprulu</AssemblyName>
+    <Product>Koprulu · 科普鲁战役管理器</Product>
+    <Description>StarCraft II Custom Campaign Manager</Description>
+    <Version>1.2.0</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
