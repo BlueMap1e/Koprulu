@@ -691,6 +691,136 @@ public sealed class KopruluTests : IDisposable
         Assert.Contains("测试日志写入", File.ReadAllText(todayLog));
     }
 
+    [Fact]
+    public async Task ScannerAndInstaller_SupportUedflStyleExpandedMapsAndMods()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibUedfl");
+        Directory.CreateDirectory(libDir);
+
+        var zipPath = CreateZipIn(libDir, "UEDFL 1.14 中文版.zip", new Dictionary<string, string>
+        {
+            ["maps/uedfl/UEDFL_Launcher.SC2Map"] = "launcher",
+            ["maps/uedfl/UEDFL_EP01M00_Routhe.SC2Map/DocumentInfo"] = "<DocInfo/>",
+            ["maps/uedfl/UEDFL_EP01M00_Routhe.SC2Map/Base.SC2Data/GameData/UnitData.xml"] = "<Catalog/>",
+            ["mods/UEDFL_Assets.SC2Mod"] = "assets-mod",
+            ["mods/UEDFL_Campaign.SC2Mod/Base.SC2Data/Data.xml"] = "campaign-mod-folder",
+            ["安装说明 必读！！！！.docx"] = "docx"
+        });
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.Equal(PackageKind.LauncherCampaign, pkg.Kind);
+        Assert.Equal("Switcher", pkg.FormatBadge);
+        Assert.Equal("uedfl", pkg.MapsSubdir);
+        Assert.Equal("uedfl/UEDFL_Launcher.SC2Map", pkg.LauncherMapRelativePath);
+        Assert.Equal(2, pkg.MapCount);
+        Assert.Equal(2, pkg.ModDependencies.Count);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var active = await installer.InstallLauncherCampaignAsync(pkg, sc2Dir);
+
+        // InstalledMaps tracks only distinct map payload roots rather than every inner file
+        Assert.Equal(2, active.InstalledMaps.Count);
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\uedfl\UEDFL_Launcher.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\uedfl\UEDFL_EP01M00_Routhe.SC2Map\Base.SC2Data\GameData\UnitData.xml")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\UEDFL_Assets.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\UEDFL_Campaign.SC2Mod\Base.SC2Data\Data.xml")));
+        Assert.False(File.Exists(Path.Combine(sc2Dir, "安装说明 必读！！！！.docx")));
+        Assert.Empty(Directory.GetDirectories(sc2Dir, ".koprulu_stage_*"));
+
+        await installer.UninstallLauncherCampaignAsync(active, sc2Dir);
+        Assert.False(Directory.Exists(Path.Combine(sc2Dir, @"Maps\uedfl")));
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\UEDFL_Assets.SC2Mod")));
+        Assert.False(Directory.Exists(Path.Combine(sc2Dir, @"Mods\UEDFL_Campaign.SC2Mod")));
+    }
+
+    [Fact]
+    public async Task Scanner_KeepsDistinctArchiveVersionsWhileDeduplicatingUnpackedFolder()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibVersions");
+        Directory.CreateDirectory(libDir);
+
+        CreateZipIn(libDir, "Pack1.4.zip", new Dictionary<string, string>
+        {
+            ["metadata.txt"] = "title=特战队之翼\ncampaign=WoL\nversion=1.4\n",
+            ["thanson01.SC2Map"] = "map-14"
+        });
+        CreateZipIn(libDir, "Pack1.5.zip", new Dictionary<string, string>
+        {
+            ["metadata.txt"] = "title=特战队之翼\ncampaign=WoL\nversion=1.5\n",
+            ["thanson01.SC2Map"] = "map-15"
+        });
+
+        var unpacked15 = Path.Combine(libDir, "Pack1.5_Unpacked");
+        Directory.CreateDirectory(unpacked15);
+        await File.WriteAllTextAsync(Path.Combine(unpacked15, "metadata.txt"), "title=特战队之翼\ncampaign=WoL\nversion=1.5\n");
+        await File.WriteAllTextAsync(Path.Combine(unpacked15, "thanson01.SC2Map"), "map-15");
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+
+        Assert.Equal(2, pkgs.Count);
+        Assert.Contains(pkgs, p => p.Version == "1.4" && !p.IsDirectory);
+        Assert.Contains(pkgs, p => p.Version == "1.5" && !p.IsDirectory);
+    }
+
+    [Fact]
+    public async Task ScannerAndInstaller_IsolatesLooseStandaloneMapAndCollectsMultiMapCandidates()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibWild");
+        Directory.CreateDirectory(libDir);
+
+        // 1. Loose standalone map with no Maps/ folder and no official campaign hint
+        CreateZipIn(libDir, "净化者建筑模型库.zip", new Dictionary<string, string>
+        {
+            ["净化者.SC2Map"] = "preview-map"
+        });
+
+        // 2. Multi-map co-op pack with nested Mods/CM/
+        CreateZipIn(libDir, "CM_HTXL包.zip", new Dictionary<string, string>
+        {
+            ["CM_HTXL包/Maps/CM_Maps/亡者之夜.SC2Map"] = "m1",
+            ["CM_HTXL包/Maps/CM_Maps/黑暗杀星.SC2Map"] = "m2",
+            ["CM_HTXL包/Mods/CM/CM_Core.SC2Mod"] = "mod"
+        });
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+        Assert.Equal(2, pkgs.Count);
+
+        var loose = pkgs.Single(p => p.Title == "净化者建筑模型库");
+        Assert.Equal(PackageKind.LauncherCampaign, loose.Kind);
+        Assert.Equal("Switcher", loose.FormatBadge);
+        Assert.Equal("CustomCampaigns/净化者建筑模型库", loose.MapsSubdir);
+        Assert.Equal("CustomCampaigns/净化者建筑模型库/净化者.SC2Map", loose.LauncherMapRelativePath);
+
+        var coop = pkgs.Single(p => p.Title == "CM_HTXL包");
+        Assert.Equal(PackageKind.LauncherCampaign, coop.Kind);
+        Assert.Equal(2, coop.SwitcherMapCandidates.Count);
+        Assert.Contains("CM_Maps/亡者之夜.SC2Map", coop.SwitcherMapCandidates);
+        Assert.Contains("CM_Maps/黑暗杀星.SC2Map", coop.SwitcherMapCandidates);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var looseActive = await installer.InstallLauncherCampaignAsync(loose, sc2Dir);
+        var coopActive = await installer.InstallLauncherCampaignAsync(coop, sc2Dir);
+
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\CustomCampaigns\净化者建筑模型库\净化者.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\CM_Maps\黑暗杀星.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\CM\CM_Core.SC2Mod")));
+        Assert.Equal(2, coopActive.AvailableMaps.Count);
+
+        await installer.UninstallLauncherCampaignAsync(looseActive, sc2Dir, remainingLauncherCampaigns: [coopActive]);
+        Assert.False(Directory.Exists(Path.Combine(sc2Dir, @"Maps\CustomCampaigns\净化者建筑模型库")));
+    }
+
     private static string CreateZipIn(string dir, string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(dir, fileName);

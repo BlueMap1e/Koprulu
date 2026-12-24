@@ -73,18 +73,24 @@ public sealed partial class PackageScanner
                 }
             }
 
-            // Deduplicate: if both an archive and an unpacked folder have identical
-            // (Title, Campaign, Format, Kind, MapCount), prefer the archive.
+            // Deduplicate: keep all distinct archives, and only drop unpacked folders that match
+            // an archive with the same (Title, Version, Campaign, Format, Kind, MapCount).
             var deduped = results
                 .GroupBy(p => (
                     Title: p.Title.Trim().ToLowerInvariant(),
+                    Version: p.Version.Trim().ToLowerInvariant(),
                     p.Campaign,
                     p.Format,
                     p.Kind,
                     p.MapCount))
-                .Select(g => g.OrderBy(p => p.IsDirectory ? 1 : 0).First())
+                .SelectMany(g =>
+                {
+                    var archives = g.Where(p => !p.IsDirectory).ToList();
+                    return archives.Count > 0 ? archives : g.Take(1).ToList();
+                })
                 .OrderBy(p => p.Campaign)
                 .ThenBy(p => p.Title, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(p => p.Version, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
 
             return deduped;
@@ -185,7 +191,6 @@ public sealed partial class PackageScanner
                     Title = Path.GetFileNameWithoutExtension(modName),
                     Author = "Mod 补丁包",
                     Version = "-",
-                    Description = "独立 .SC2Mod 组件目录补丁，可叠加安装到游戏 Mods 目录（不影响各战役地图）。",
                     Format = PackageFormat.Standard,
                     Kind = PackageKind.ModPatch,
                     SourcePath = dirPath,
@@ -222,7 +227,6 @@ public sealed partial class PackageScanner
             Title = Path.GetFileNameWithoutExtension(modName),
             Author = "Mod 补丁包",
             Version = "-",
-            Description = "独立 .SC2Mod 文件补丁，可叠加安装到游戏 Mods 目录（不影响各战役地图）。",
             Format = PackageFormat.Standard,
             Kind = PackageKind.ModPatch,
             SourcePath = modFilePath,
@@ -310,7 +314,6 @@ public sealed partial class PackageScanner
                 Title = CleanTitleFromPath(sourcePath),
                 Author = "Mod 补丁包",
                 Version = "-",
-                Description = "独立 .SC2Mod 补丁包，可叠加安装到游戏 Mods 目录（不影响各战役地图）。",
                 Format = PackageFormat.Standard,
                 Kind = PackageKind.ModPatch,
                 SourcePath = sourcePath,
@@ -334,7 +337,8 @@ public sealed partial class PackageScanner
                 entryPaths,
                 IsCanonicalCampaignMapName,
                 out var mapsSubdir,
-                out var launcherMapRel))
+                out var launcherMapRel,
+                out var mapCandidates))
         {
             var launcherPkg = new CampaignPackage
             {
@@ -342,7 +346,6 @@ public sealed partial class PackageScanner
                 Title = title,
                 Author = "SC2Switcher 独立地图",
                 Version = "-",
-                Description = $"独立地图战役（部署至 Maps/{mapsSubdir} 与 Mods/，不覆盖原版四大战役，通过 SC2Switcher 启动 {Path.GetFileName(launcherMapRel)}）。",
                 Format = PackageFormat.Standard,
                 Kind = PackageKind.LauncherCampaign,
                 SourcePath = sourcePath,
@@ -351,10 +354,47 @@ public sealed partial class PackageScanner
                 LastModified = lastModified,
                 Campaign = inferredCampaign,
                 MapsSubdir = mapsSubdir,
-                LauncherMapRelativePath = launcherMapRel
+                LauncherMapRelativePath = launcherMapRel,
+                SwitcherMapCandidates = mapCandidates
             };
             PopulateEntryStats(launcherPkg, entryPaths);
             return launcherPkg;
+        }
+
+        // Loose non-canonical .SC2Map(s) with no Maps/campaign/ folder and no inferred official campaign
+        // (e.g. standalone preview/test maps like 净化者建筑模型库.zip): keep them isolated under CustomCampaigns/.
+        if (inferredCampaign == CampaignType.Unknown &&
+            !entryPaths.Any(p => p.Contains("Maps/campaign/", StringComparison.OrdinalIgnoreCase)))
+        {
+            var customSubdir = PayloadPathHelper.BuildCustomCampaignsSubdir(title);
+            var looseCandidates = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths)
+                .Select(p => $"{customSubdir}/{Path.GetFileName(p)}")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (looseCandidates.Count > 0)
+            {
+                var loosePkg = new CampaignPackage
+                {
+                    Id = sourcePath,
+                    Title = title,
+                    Author = "SC2Switcher 独立地图",
+                    Version = "-",
+                    Format = PackageFormat.Standard,
+                    Kind = PackageKind.LauncherCampaign,
+                    SourcePath = sourcePath,
+                    IsDirectory = isDirectory,
+                    SizeBytes = sizeBytes,
+                    LastModified = lastModified,
+                    Campaign = CampaignType.Unknown,
+                    MapsSubdir = customSubdir,
+                    LauncherMapRelativePath = looseCandidates[0],
+                    SwitcherMapCandidates = looseCandidates
+                };
+                PopulateEntryStats(loosePkg, entryPaths);
+                return loosePkg;
+            }
         }
 
         var pkg = new CampaignPackage
@@ -363,7 +403,6 @@ public sealed partial class PackageScanner
             Title = title,
             Author = "非 CCM 标准包",
             Version = "-",
-            Description = "通过目录结构自动识别的非 CCM 战役包（保留原压缩包，不修改源文件）。",
             Format = PackageFormat.Standard,
             Kind = PackageKind.Campaign,
             SourcePath = sourcePath,

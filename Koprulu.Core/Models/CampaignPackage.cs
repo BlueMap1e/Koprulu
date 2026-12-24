@@ -38,6 +38,7 @@ public sealed class CampaignPackage
     public int MapCount { get; set; }
     public string? MapsSubdir { get; set; }
     public string? LauncherMapRelativePath { get; set; }
+    public List<string> SwitcherMapCandidates { get; init; } = [];
     public List<string> ModDependencies { get; init; } = new();
     public long SizeBytes { get; init; }
     public DateTime LastModified { get; init; }

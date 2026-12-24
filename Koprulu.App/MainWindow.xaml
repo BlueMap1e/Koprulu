@@ -13,7 +13,7 @@
                  Drop="Window_Drop"
                  DragOver="Window_DragOver"
                  ExtendsContentIntoTitleBar="True"
-                 WindowBackdropType="Mica"
+                 WindowBackdropType="None"
                  WindowStartupLocation="CenterScreen">
 
     <Window.Resources>
@@ -26,6 +26,8 @@
         <conv:CampaignAccentBrushConverter x:Key="CampaignAccent" />
         <conv:CampaignBadgeTextConverter x:Key="CampaignBadge" />
         <conv:FormatBadgeBrushConverter x:Key="FormatBadgeBrush" />
+        <conv:MapFileNameConverter x:Key="MapFileName" />
+        <conv:MoreThanOneToVisibilityConverter x:Key="GtOneVis" />
     </Window.Resources>
 
     <Grid>
@@ -37,7 +39,7 @@
 
         <ui:TitleBar Grid.Row="0" Title="Koprulu · 科普鲁战役管理器" ShowMaximize="True" ShowMinimize="True">
             <ui:TitleBar.Icon>
-                <ui:ImageIcon Source="pack://application:,,,/Assets/koprulu.png" Width="20" Height="20" />
+                <ui:ImageIcon Source="pack://application:,,,/Assets/koprulu.png" Width="16" Height="16" />
             </ui:TitleBar.Icon>
         </ui:TitleBar>
 
@@ -220,6 +222,7 @@
                                                     <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="8" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
@@ -228,21 +231,36 @@
                                                         CornerRadius="2"
                                                         Margin="0,2,10,2"
                                                         Background="{Binding Campaign, Converter={StaticResource CampaignAccent}}" />
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
                                                     <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
                                                     <TextBlock Text="{Binding LauncherMapRelativePath, StringFormat=入口: Maps\\{0}}"
                                                                FontSize="11"
                                                                Opacity="0.65"
                                                                TextTrimming="CharacterEllipsis" />
                                                 </StackPanel>
-                                                <ui:Button Grid.Column="2"
+                                                <ComboBox Grid.Column="2"
+                                                          ItemsSource="{Binding AvailableMaps}"
+                                                          SelectedItem="{Binding LauncherMapRelativePath, Mode=TwoWay}"
+                                                          Visibility="{Binding AvailableMaps.Count, Converter={StaticResource GtOneVis}}"
+                                                          MinWidth="130"
+                                                          MaxWidth="190"
+                                                          Margin="0,0,8,0"
+                                                          VerticalAlignment="Center"
+                                                          SelectionChanged="LauncherMapCombo_SelectionChanged">
+                                                    <ComboBox.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <TextBlock Text="{Binding Converter={StaticResource MapFileName}}" TextTrimming="CharacterEllipsis" />
+                                                        </DataTemplate>
+                                                    </ComboBox.ItemTemplate>
+                                                </ComboBox>
+                                                <ui:Button Grid.Column="3"
                                                            Content="启动游玩"
                                                            Appearance="Primary"
                                                            Icon="{ui:SymbolIcon Play24}"
                                                            Padding="12,6"
                                                            Command="{Binding DataContext.LaunchLauncherCampaignCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                            CommandParameter="{Binding}" />
-                                                <ui:Button Grid.Column="4"
+                                                <ui:Button Grid.Column="5"
                                                            Content="卸载"
                                                            Appearance="Secondary"
                                                            Padding="12,6"
@@ -370,10 +388,40 @@
                                  ItemsSource="{Binding FilteredPackages}"
                                  SelectedItem="{Binding SelectedPackage}"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Foreground" Value="{ui:ThemeResource TextFillColorPrimaryBrush}" />
+                                    <Setter Property="Padding" Value="10,8" />
+                                    <Setter Property="Margin" Value="0,2,12,2" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListBoxItem">
+                                                <Border x:Name="ItemBorder"
+                                                        Padding="{TemplateBinding Padding}"
+                                                        CornerRadius="8"
+                                                        Background="Transparent"
+                                                        BorderBrush="Transparent"
+                                                        BorderThickness="1">
+                                                    <ContentPresenter />
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ItemBorder" Property="Background" Value="{ui:ThemeResource SubtleFillColorSecondaryBrush}" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="ItemBorder" Property="Background" Value="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                                                        <Setter TargetName="ItemBorder" Property="BorderBrush" Value="#6694A3B8" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Padding="8,8">
-                                        <Grid>
+                                    <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
@@ -423,7 +471,6 @@
                                                        Opacity="0.65"
                                                        FontSize="12" />
                                         </Grid>
-                                    </Border>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
@@ -472,6 +519,19 @@
                                                    FontSize="12"
                                                    TextWrapping="Wrap" />
                                     </Border>
+
+                                    <StackPanel Margin="0,0,0,8"
+                                                Visibility="{Binding HasMultipleSelectedLauncherMaps, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="启动地图入口" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
+                                        <ComboBox ItemsSource="{Binding SelectedLauncherMaps}"
+                                                  SelectedItem="{Binding SelectedLauncherMap, Mode=TwoWay}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Converter={StaticResource MapFileName}}" TextTrimming="CharacterEllipsis" />
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </StackPanel>
 
                                     <ui:Button Content="激活此战役"
                                                Appearance="Primary"
@@ -575,6 +635,8 @@
 
                                     <TextBlock Text="备注" FontSize="12" Opacity="0.7" Margin="0,0,0,2" />
                                     <ui:TextBox Text="{Binding EditDescription, UpdateSourceTrigger=PropertyChanged}"
+                                                PlaceholderText="可填写个人备注..."
+                                                TextAlignment="Left"
                                                 AcceptsReturn="True"
                                                 TextWrapping="Wrap"
                                                 MinHeight="52"

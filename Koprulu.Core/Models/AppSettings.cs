@@ -27,6 +27,7 @@ public sealed class ActiveLauncherCampaignInfo
     public string MapsSubdir { get; set; } = string.Empty;
     public string LauncherMapRelativePath { get; set; } = string.Empty;
     public DateTime ActivatedAt { get; set; }
+    public List<string> AvailableMaps { get; set; } = [];
     public List<string> InstalledMaps { get; set; } = [];
     public List<string> InstalledMods { get; set; } = [];
 }

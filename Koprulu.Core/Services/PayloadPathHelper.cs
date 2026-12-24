@@ -92,10 +92,12 @@ internal static class PayloadPathHelper
         IEnumerable<string> normalizedPaths,
         Func<string, bool> isCanonicalCampaignMapName,
         out string mapsSubdir,
-        out string launcherMapRelativePath)
+        out string launcherMapRelativePath,
+        out List<string> mapCandidates)
     {
         mapsSubdir = string.Empty;
         launcherMapRelativePath = string.Empty;
+        mapCandidates = [];
 
         var pathList = normalizedPaths as IReadOnlyCollection<string> ?? [.. normalizedPaths];
         var mapRoots = ExtractDistinctMapPayloadPaths(pathList);
@@ -149,7 +151,7 @@ internal static class PayloadPathHelper
             .First();
 
         mapsSubdir = bestGroup.Key;
-        launcherMapRelativePath = bestGroup.Value
+        mapCandidates = bestGroup.Value
             .OrderByDescending(r => Path.GetFileNameWithoutExtension(r).StartsWith("launcher", StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(r => Path.GetFileNameWithoutExtension(r).Contains("launcher", StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(r =>
@@ -160,9 +162,19 @@ internal static class PayloadPathHelper
                        || n.Contains("start", StringComparison.OrdinalIgnoreCase);
             })
             .ThenBy(r => r, StringComparer.OrdinalIgnoreCase)
-            .First();
+            .ToList();
 
+        launcherMapRelativePath = mapCandidates.First();
         return true;
+    }
+
+    public static string BuildCustomCampaignsSubdir(string title)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(title.Trim().Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray()).Trim();
+        if (string.IsNullOrWhiteSpace(cleaned))
+            cleaned = "CustomMap";
+        return $"CustomCampaigns/{cleaned}";
     }
 
     private static bool ContainsMapsSubdir(string path, string subdirName)

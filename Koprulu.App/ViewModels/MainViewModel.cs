@@ -69,6 +69,8 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isSelectedModInstalled;
     [ObservableProperty] private bool _isSelectedLauncherCampaign;
     [ObservableProperty] private bool _isSelectedLauncherInstalled;
+    [ObservableProperty] private bool _hasMultipleSelectedLauncherMaps;
+    [ObservableProperty] private string? _selectedLauncherMap;
     [ObservableProperty] private bool _isSelectedCampaignUnknown;
     [ObservableProperty] private bool _hasInstalledExtraMods;
     [ObservableProperty] private bool _hasInstalledLauncherCampaigns;
@@ -87,6 +89,7 @@ public sealed partial class MainViewModel : ObservableObject
     ];
 
     public ObservableCollection<CampaignPackage> FilteredPackages { get; } = [];
+    public ObservableCollection<string> SelectedLauncherMaps { get; } = [];
     public ObservableCollection<ActiveExtraModInfo> InstalledExtraMods { get; } = [];
     public ObservableCollection<ActiveLauncherCampaignInfo> InstalledLauncherCampaigns { get; } = [];
     public ObservableCollection<string> LibraryPaths { get; } = [];
@@ -159,6 +162,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     partial void OnSelectedPackageChanged(CampaignPackage? value)
     {
+        SelectedLauncherMaps.Clear();
         if (value != null)
         {
             EditTitle = value.Title;
@@ -166,8 +170,55 @@ public sealed partial class MainViewModel : ObservableObject
             EditVersion = value.Version;
             EditDescription = value.Description;
             EditCampaignIndex = (int)value.Campaign;
+
+            if (value.IsLauncherCampaign)
+            {
+                foreach (var m in value.SwitcherMapCandidates)
+                    SelectedLauncherMaps.Add(m);
+
+                var installed = _settings.InstalledLauncherCampaigns.FirstOrDefault(
+                    c => c.Id.Equals(value.Id, StringComparison.OrdinalIgnoreCase));
+                var preferred = installed?.LauncherMapRelativePath.Replace('\\', '/');
+                SelectedLauncherMap = (!string.IsNullOrEmpty(preferred) && SelectedLauncherMaps.Contains(preferred))
+                    ? preferred
+                    : (value.LauncherMapRelativePath ?? SelectedLauncherMaps.FirstOrDefault());
+            }
+            else
+            {
+                SelectedLauncherMap = null;
+            }
         }
+        else
+        {
+            SelectedLauncherMap = null;
+        }
+        HasMultipleSelectedLauncherMaps = SelectedLauncherMaps.Count > 1;
         UpdateSelectedPackageFlags();
+    }
+
+    partial void OnSelectedLauncherMapChanged(string? value)
+    {
+        if (SelectedPackage is not { IsLauncherCampaign: true } pkg || string.IsNullOrWhiteSpace(value))
+            return;
+
+        pkg.LauncherMapRelativePath = value;
+        var installed = _settings.InstalledLauncherCampaigns.FirstOrDefault(
+            c => c.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase));
+        if (installed != null)
+        {
+            var systemRel = value.Replace('/', Path.DirectorySeparatorChar);
+            if (!string.Equals(installed.LauncherMapRelativePath, systemRel, StringComparison.OrdinalIgnoreCase))
+            {
+                installed.LauncherMapRelativePath = systemRel;
+                _settingsService.SaveSettings(_settings);
+                RefreshLauncherCampaigns();
+            }
+        }
+    }
+
+    public void PersistLauncherSelection()
+    {
+        _settingsService.SaveSettings(_settings);
     }
 
     private void UpdateSelectedPackageFlags()
@@ -240,6 +291,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             _allPackages = await _scanner.ScanAsync(LibraryPaths, _settings.Overrides);
+            SyncInstalledLauncherAvailableMaps();
             ApplyFilters();
             StatusMessage = $"扫描完成，共发现 {_allPackages.Count} 个战役包（扫描目录数: {LibraryPaths.Count}）";
             AppendLog(StatusMessage);
@@ -252,6 +304,31 @@ public sealed partial class MainViewModel : ObservableObject
         finally
         {
             IsBusy = false;
+        }
+    }
+
+    private void SyncInstalledLauncherAvailableMaps()
+    {
+        bool changed = false;
+        foreach (var installed in _settings.InstalledLauncherCampaigns)
+        {
+            var pkg = _allPackages.FirstOrDefault(p => p.Id.Equals(installed.Id, StringComparison.OrdinalIgnoreCase));
+            if (pkg is { IsLauncherCampaign: true, SwitcherMapCandidates.Count: > 0 })
+            {
+                var updated = pkg.SwitcherMapCandidates
+                    .Select(m => m.Replace('/', Path.DirectorySeparatorChar))
+                    .ToList();
+                if (!installed.AvailableMaps.SequenceEqual(updated, StringComparer.OrdinalIgnoreCase))
+                {
+                    installed.AvailableMaps = updated;
+                    changed = true;
+                }
+            }
+        }
+        if (changed)
+        {
+            _settingsService.SaveSettings(_settings);
+            RefreshLauncherCampaigns();
         }
     }
 

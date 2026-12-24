@@ -228,6 +228,9 @@ public sealed class CampaignInstaller
                 MapsSubdir = package.MapsSubdir ?? string.Empty,
                 LauncherMapRelativePath = package.LauncherMapRelativePath.Replace('/', Path.DirectorySeparatorChar),
                 ActivatedAt = DateTime.Now,
+                AvailableMaps = package.SwitcherMapCandidates
+                    .Select(m => m.Replace('/', Path.DirectorySeparatorChar))
+                    .ToList(),
                 InstalledMaps = deployResult.InstalledMaps,
                 InstalledMods = deployResult.InstalledMods
             };
@@ -261,6 +264,7 @@ public sealed class CampaignInstaller
                 if (protectedMapFiles.Contains(mapRel)) continue;
                 var fullPath = Path.Combine(mapsRoot, mapRel.Replace('/', Path.DirectorySeparatorChar));
                 if (File.Exists(fullPath)) DeleteFileSafe(fullPath);
+                else if (Directory.Exists(fullPath)) DeleteDirectorySafe(fullPath);
             }
 
             if (!string.IsNullOrWhiteSpace(launcherInfo.MapsSubdir))
@@ -624,12 +628,19 @@ public sealed class CampaignInstaller
         CancellationToken ct,
         bool modsOnly = false)
     {
-        var stagingDir = Path.Combine(Path.GetTempPath(), "Koprulu_Stage_" + Guid.NewGuid().ToString("N")[..12]);
+        var stagingDir = CreateArchiveStagingDirectory(sc2RootPath);
         try
         {
-            progress?.Report(new InstallProgress { Percentage = 20, Message = "正在使用 7-Zip 解压归档..." });
-            SevenZipClient.ExtractAll(package.SourcePath, stagingDir, ct);
-            return DeployFromSourceDirectory(stagingDir, package, sc2RootPath, progress, ct, modsOnly, startPct: 50);
+            progress?.Report(new InstallProgress { Percentage = 18, Message = "正在使用 7-Zip 解压归档..." });
+            var extractProgress = progress == null
+                ? null
+                : new Progress<int>(pct => progress.Report(new InstallProgress
+                {
+                    Percentage = 18 + 0.47 * pct,
+                    Message = $"正在解压归档 ({pct}%)..."
+                }));
+            SevenZipClient.ExtractAll(package.SourcePath, stagingDir, ct, extractProgress);
+            return DeployFromSourceDirectory(stagingDir, package, sc2RootPath, progress, ct, modsOnly, startPct: 65, moveFromStaging: true);
         }
         finally
         {
@@ -637,6 +648,21 @@ public sealed class CampaignInstaller
             {
                 try { DeleteDirectorySafe(stagingDir); } catch { /* best-effort temp cleanup */ }
             }
+        }
+    }
+
+    private static string CreateArchiveStagingDirectory(string sc2RootPath)
+    {
+        var folderName = ".koprulu_stage_" + Guid.NewGuid().ToString("N")[..12];
+        var sameDriveCandidate = Path.Combine(sc2RootPath, folderName);
+        try
+        {
+            Directory.CreateDirectory(sameDriveCandidate);
+            return sameDriveCandidate;
+        }
+        catch
+        {
+            return Path.Combine(Path.GetTempPath(), "Koprulu_Stage_" + Guid.NewGuid().ToString("N")[..12]);
         }
     }
 
@@ -655,7 +681,7 @@ public sealed class CampaignInstaller
         CancellationToken ct,
         bool modsOnly = false)
     {
-        return DeployFromSourceDirectory(package.SourcePath, package, sc2RootPath, progress, ct, modsOnly, startPct: 20);
+        return DeployFromSourceDirectory(package.SourcePath, package, sc2RootPath, progress, ct, modsOnly, startPct: 20, moveFromStaging: false);
     }
 
     private static DeployResult DeployFromSourceDirectory(
@@ -665,7 +691,8 @@ public sealed class CampaignInstaller
         IProgress<InstallProgress>? progress,
         CancellationToken ct,
         bool modsOnly,
-        double startPct)
+        double startPct,
+        bool moveFromStaging = false)
     {
         var allFiles = Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories).ToList();
         if (allFiles.Count == 0) return new DeployResult([], []);
@@ -695,8 +722,11 @@ public sealed class CampaignInstaller
             var file = allFiles[i];
             var normalized = normalizedList[i];
 
-            double pct = startPct + ((95.0 - startPct) * (i + 1) / allFiles.Count);
-            progress?.Report(new InstallProgress { Percentage = pct, Message = $"正在部署: {Path.GetFileName(file)}" });
+            if (i == allFiles.Count - 1 || i % 10 == 0)
+            {
+                double pct = startPct + ((95.0 - startPct) * (i + 1) / allFiles.Count);
+                progress?.Report(new InstallProgress { Percentage = pct, Message = $"正在部署: {Path.GetFileName(file)}" });
+            }
 
             var destPath = ResolveDestPath(
                 package, normalized, ccmPrefix, modsRoot, mapsRoot, campaignRoot, mapsCampaignBase, prologueRoot, replacedMods, installedMaps, modsOnly);
@@ -707,7 +737,10 @@ public sealed class CampaignInstaller
             if (!string.IsNullOrEmpty(destDir))
                 Directory.CreateDirectory(destDir);
 
-            CopyFileOverwrite(file, destPath);
+            if (moveFromStaging)
+                MoveFileOverwrite(file, destPath);
+            else
+                CopyFileOverwrite(file, destPath);
         }
 
         return new DeployResult(
@@ -760,9 +793,14 @@ public sealed class CampaignInstaller
             if (TryStripPrefix(normalized, "Maps/", out var mapsRel) &&
                 !mapsRel.StartsWith("campaign/", StringComparison.OrdinalIgnoreCase))
             {
-                var relSystem = mapsRel.Replace('/', Path.DirectorySeparatorChar);
-                installedMaps.Add(relSystem);
-                return Path.Combine(mapsRoot, relSystem);
+                return ResolveLauncherMapDestPath(mapsRoot, mapsRel, installedMaps);
+            }
+
+            if (!string.IsNullOrWhiteSpace(package.MapsSubdir) &&
+                PayloadPathHelper.TryExtractPayloadSegment(normalized, ".SC2Map", out _, out var looseMapRel, out _))
+            {
+                var rel = $"{package.MapsSubdir.Replace('\\', '/').TrimEnd('/')}/{looseMapRel}";
+                return ResolveLauncherMapDestPath(mapsRoot, rel, installedMaps);
             }
 
             return null;
@@ -815,10 +853,29 @@ public sealed class CampaignInstaller
         if (replacedMods.Add(trackedKey))
         {
             bool isFolderMod = modRelativeToModsRoot.Length > modTargetRel.Length;
-            CleanConflictingModTarget(modsRoot, trackedKey, isFolderMod);
+            CleanConflictingPayloadTarget(modsRoot, trackedKey, isFolderMod);
         }
 
         return Path.Combine(modsRoot, modRelativeToModsRoot.Replace('/', Path.DirectorySeparatorChar));
+    }
+
+    private static string ResolveLauncherMapDestPath(string mapsRoot, string mapRelativeToMapsRoot, HashSet<string> installedMaps)
+    {
+        if (PayloadPathHelper.TryExtractPayloadSegment(mapRelativeToMapsRoot, ".SC2Map", out var mapRoot, out _, out _))
+        {
+            var trackedKey = mapRoot.Replace('/', Path.DirectorySeparatorChar);
+            if (installedMaps.Add(trackedKey))
+            {
+                bool isFolderMap = mapRelativeToMapsRoot.Length > mapRoot.Length;
+                CleanConflictingPayloadTarget(mapsRoot, trackedKey, isFolderMap);
+            }
+        }
+        else
+        {
+            installedMaps.Add(mapRelativeToMapsRoot.Replace('/', Path.DirectorySeparatorChar));
+        }
+
+        return Path.Combine(mapsRoot, mapRelativeToMapsRoot.Replace('/', Path.DirectorySeparatorChar));
     }
 
     private static bool TryStripPrefix(string input, string prefix, out string remainder)
@@ -840,16 +897,35 @@ public sealed class CampaignInstaller
         return false;
     }
 
-    private static void CleanConflictingModTarget(string modsRoot, string modTopName, bool isFolderMod)
+    private static void CleanConflictingModTarget(string modsRoot, string modTopName, bool isFolderMod) =>
+        CleanConflictingPayloadTarget(modsRoot, modTopName, isFolderMod);
+
+    private static void CleanConflictingPayloadTarget(string baseRoot, string targetRelPath, bool isFolderPayload)
     {
-        var targetPath = Path.Combine(modsRoot, modTopName);
-        if (isFolderMod && File.Exists(targetPath))
+        var targetPath = Path.Combine(baseRoot, targetRelPath);
+        if (isFolderPayload && File.Exists(targetPath))
         {
             DeleteFileSafe(targetPath);
         }
-        else if (!isFolderMod && Directory.Exists(targetPath))
+        else if (!isFolderPayload && Directory.Exists(targetPath))
         {
             DeleteDirectorySafe(targetPath);
+        }
+    }
+
+    private static void MoveFileOverwrite(string sourcePath, string destPath)
+    {
+        try
+        {
+            if (File.Exists(destPath))
+            {
+                File.SetAttributes(destPath, FileAttributes.Normal);
+            }
+            File.Move(sourcePath, destPath, overwrite: true);
+        }
+        catch (IOException ex)
+        {
+            throw new IOException($"无法写入文件 {Path.GetFileName(destPath)}，请确认《星际争霸 II》已完全关闭。", ex);
         }
     }
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
@@ -54,6 +55,12 @@ public sealed class FileSizeConverter : IValueConverter
     {
         if (value is long bytes && bytes > 0)
         {
+            if (bytes >= 1024L * 1024L * 1024L)
+            {
+                double gb = bytes / (1024.0 * 1024.0 * 1024.0);
+                return $"{gb:F2} GB";
+            }
+
             double mb = bytes / (1024.0 * 1024.0);
             return $"{mb:F1} MB";
         }
@@ -91,10 +98,10 @@ public sealed class CampaignBadgeTextConverter : IValueConverter
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         => value is CampaignType c ? c switch
         {
-            CampaignType.WoL => "人族 · WoL",
-            CampaignType.HotS => "虫群 · HotS",
-            CampaignType.LotV => "星灵 · LotV",
-            CampaignType.NCO => "幽灵 · NCO",
+            CampaignType.WoL => "自由之翼",
+            CampaignType.HotS => "虫群之心",
+            CampaignType.LotV => "虚空之遗",
+            CampaignType.NCO => "诺娃隐秘行动",
             _ => "未分类"
         } : "未分类";
 
@@ -120,6 +127,29 @@ public sealed class FormatBadgeBrushConverter : IValueConverter
             _ => DefaultBrush
         };
     }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+public sealed class MapFileNameConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        var path = value?.ToString();
+        return string.IsNullOrWhiteSpace(path)
+            ? string.Empty
+            : Path.GetFileNameWithoutExtension(path);
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+public sealed class MoreThanOneToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is int count && count > 1 ? Visibility.Visible : Visibility.Collapsed;
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
         => throw new NotSupportedException();

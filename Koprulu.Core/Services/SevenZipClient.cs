@@ -110,11 +110,15 @@ internal static class SevenZipClient
         return proc.ExitCode == 0 ? ms.ToArray() : null;
     }
 
-    public static void ExtractAll(string archivePath, string destinationDir, CancellationToken ct = default)
+    public static void ExtractAll(
+        string archivePath,
+        string destinationDir,
+        CancellationToken ct = default,
+        IProgress<int>? extractPercentageProgress = null)
     {
         Directory.CreateDirectory(destinationDir);
         var exe = EnsureToolExtracted();
-        var args = BuildBaseArgs(["x", "-y", "-sccUTF-8", "-p", $"-o{destinationDir}"], archivePath);
+        var args = BuildBaseArgs(["x", "-y", "-bsp1", "-sccUTF-8", "-p", $"-o{destinationDir}"], archivePath);
         var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
@@ -133,7 +137,7 @@ internal static class SevenZipClient
             }
         });
 
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stdoutTask = ReadStdoutWithProgressAsync(proc.StandardOutput, extractPercentageProgress);
         var stderrTask = proc.StandardError.ReadToEndAsync();
         proc.WaitForExit();
         ct.ThrowIfCancellationRequested();
@@ -146,6 +150,66 @@ internal static class SevenZipClient
             var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
             throw new InvalidOperationException(
                 $"7z 解压失败 (ExitCode={proc.ExitCode}): {detail.Trim()}");
+        }
+    }
+
+    private static async Task<string> ReadStdoutWithProgressAsync(StreamReader reader, IProgress<int>? progress)
+    {
+        var allOutput = new StringBuilder();
+        var tokenBuffer = new StringBuilder();
+        var charBuf = new char[256];
+        int lastReportedPct = -1;
+
+        while (true)
+        {
+            int read = await reader.ReadAsync(charBuf, 0, charBuf.Length).ConfigureAwait(false);
+            if (read == 0)
+                break;
+
+            allOutput.Append(charBuf, 0, read);
+            if (progress == null)
+                continue;
+
+            for (int i = 0; i < read; i++)
+            {
+                char ch = charBuf[i];
+                if (ch == '\r' || ch == '\n')
+                {
+                    ReportPercentageFromLine(tokenBuffer.ToString(), progress, ref lastReportedPct);
+                    tokenBuffer.Clear();
+                }
+                else if (tokenBuffer.Length < 128)
+                {
+                    tokenBuffer.Append(ch);
+                }
+            }
+        }
+
+        if (progress != null && tokenBuffer.Length > 0)
+        {
+            ReportPercentageFromLine(tokenBuffer.ToString(), progress, ref lastReportedPct);
+        }
+
+        return allOutput.ToString();
+    }
+
+    private static void ReportPercentageFromLine(string line, IProgress<int> progress, ref int lastReportedPct)
+    {
+        int pctIndex = line.IndexOf('%');
+        if (pctIndex <= 0)
+            return;
+
+        int start = pctIndex - 1;
+        while (start >= 0 && char.IsAsciiDigit(line[start]))
+        {
+            start--;
+        }
+
+        var digits = line[(start + 1)..pctIndex];
+        if (int.TryParse(digits, out int pct) && pct >= 0 && pct <= 100 && pct != lastReportedPct)
+        {
+            lastReportedPct = pct;
+            progress.Report(pct);
         }
     }
 

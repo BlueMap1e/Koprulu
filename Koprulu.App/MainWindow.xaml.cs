@@ -12,6 +12,11 @@ public partial class MainWindow : FluentWindow
     public MainWindow()
     {
         InitializeComponent();
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
+            WindowBackdrop.IsSupported(WindowBackdropType.Mica))
+        {
+            WindowBackdropType = WindowBackdropType.Mica;
+        }
         _viewModel = new MainViewModel();
         DataContext = _viewModel;
 
@@ -70,6 +75,14 @@ public partial class MainWindow : FluentWindow
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
         {
             await _viewModel.ImportDroppedFilesAsync(files);
+        }
+    }
+
+    private void LauncherMapCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (e.AddedItems.Count > 0 && e.RemovedItems.Count > 0)
+        {
+            _viewModel.PersistLauncherSelection();
         }
     }
 }
