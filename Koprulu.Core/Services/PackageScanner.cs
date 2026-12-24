@@ -29,48 +29,7 @@ public sealed partial class PackageScanner
                 if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
                     continue;
 
-                // 1. Scan all supported archives (.zip / .7z / .rar) recursively
-                foreach (var archivePath in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-                             .Where(IsSupportedArchive))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (!seenPaths.Add(archivePath))
-                        continue;
-
-                    var pkg = InspectArchive(archivePath);
-                    if (pkg != null)
-                    {
-                        ApplyOverride(pkg, overrides);
-                        results.Add(pkg);
-                    }
-                }
-
-                // 2. Scan top-level unpacked folders (including .SC2Mod folders)
-                foreach (var dirPath in Directory.EnumerateDirectories(root, "*", SearchOption.TopDirectoryOnly))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (!seenPaths.Add(dirPath))
-                        continue;
-
-                    var pkg = InspectDirectory(dirPath);
-                    if (pkg != null)
-                    {
-                        ApplyOverride(pkg, overrides);
-                        results.Add(pkg);
-                    }
-                }
-
-                // 3. Scan top-level standalone .SC2Mod files
-                foreach (var modPath in Directory.EnumerateFiles(root, "*.SC2Mod", SearchOption.TopDirectoryOnly))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (!seenPaths.Add(modPath))
-                        continue;
-
-                    var pkg = InspectStandaloneModFile(modPath);
-                    ApplyOverride(pkg, overrides);
-                    results.Add(pkg);
-                }
+                ScanDirectoryNode(root, isRoot: true, seenPaths, results, overrides, ct);
             }
 
             // Deduplicate: keep all distinct archives, and only drop unpacked folders that match
@@ -97,6 +56,95 @@ public sealed partial class PackageScanner
         }, ct);
     }
 
+    private static void ScanDirectoryNode(
+        string directoryPath,
+        bool isRoot,
+        HashSet<string> seenPaths,
+        List<CampaignPackage> results,
+        IReadOnlyDictionary<string, PackageOverride>? overrides,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (!isRoot && IsUnpackedPackageDirectory(directoryPath))
+        {
+            if (seenPaths.Add(directoryPath))
+            {
+                var pkg = InspectDirectory(directoryPath);
+                if (pkg != null)
+                {
+                    ApplyOverride(pkg, overrides);
+                    results.Add(pkg);
+                }
+            }
+            return;
+        }
+
+        // 1. Direct files in this folder: archives, standalone .SC2Mod, standalone .SC2Map
+        foreach (var filePath in Directory.EnumerateFiles(directoryPath, "*", SearchOption.TopDirectoryOnly))
+        {
+            ct.ThrowIfCancellationRequested();
+
+            CampaignPackage? pkg = null;
+            if (IsSupportedArchive(filePath))
+            {
+                if (!seenPaths.Add(filePath)) continue;
+                pkg = InspectArchive(filePath);
+            }
+            else if (filePath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!seenPaths.Add(filePath)) continue;
+                pkg = InspectStandaloneModFile(filePath);
+            }
+            else if (filePath.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!seenPaths.Add(filePath)) continue;
+                pkg = InspectStandaloneMapFile(filePath);
+            }
+
+            if (pkg != null)
+            {
+                ApplyOverride(pkg, overrides);
+                results.Add(pkg);
+            }
+        }
+
+        // 2. Child directories: either unpacked/component packages or nested grouping folders
+        foreach (var subDir in Directory.EnumerateDirectories(directoryPath, "*", SearchOption.TopDirectoryOnly))
+        {
+            ScanDirectoryNode(subDir, isRoot: false, seenPaths, results, overrides, ct);
+        }
+    }
+
+    private static bool IsUnpackedPackageDirectory(string dirPath)
+    {
+        if (dirPath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase) ||
+            dirPath.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (File.Exists(Path.Combine(dirPath, "metadata.txt")))
+            return true;
+
+        if (Directory.Exists(Path.Combine(dirPath, "Maps")) ||
+            Directory.Exists(Path.Combine(dirPath, "Mods")))
+        {
+            return true;
+        }
+
+        bool hasDirectMaps = Directory.EnumerateFiles(dirPath, "*.SC2Map", SearchOption.TopDirectoryOnly).Any();
+        if (hasDirectMaps)
+        {
+            bool containsArchives = Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories)
+                .Any(IsSupportedArchive);
+            if (!containsArchives)
+                return true;
+        }
+
+        return false;
+    }
+
     public static CampaignPackage? InspectZip(string zipPath) => InspectArchive(zipPath);
 
     public static CampaignPackage? InspectArchive(string archivePath)
@@ -104,38 +152,82 @@ public sealed partial class PackageScanner
         try
         {
             var fileInfo = new FileInfo(archivePath);
-            var entryNames = SevenZipClient.ListFileEntries(archivePath);
+            var guessedPassword = SevenZipClient.GuessPasswordFromFileName(archivePath);
+            SevenZipClient.ArchiveListing listing;
+            string? listingPassword = null;
+
+            try
+            {
+                listing = SevenZipClient.ListArchive(archivePath);
+            }
+            catch (ArchivePasswordException) when (!string.IsNullOrEmpty(guessedPassword))
+            {
+                listing = SevenZipClient.ListArchive(archivePath, guessedPassword);
+                listingPassword = guessedPassword;
+            }
+
+            var entryNames = listing.FilePaths;
             if (entryNames.Count == 0)
                 return null;
 
+            bool isEncrypted = listing.IsEncrypted || listingPassword != null;
             string? metadataText = null;
             var metadataPath = PayloadPathHelper.FindPackageMetadataPath(entryNames);
             if (metadataPath != null)
             {
-                var bytes = SevenZipClient.ReadEntryBytes(archivePath, metadataPath);
+                var bytes = SevenZipClient.ReadEntryBytes(archivePath, metadataPath, listingPassword ?? guessedPassword)
+                            ?? SevenZipClient.ReadEntryBytes(archivePath, metadataPath);
                 if (bytes != null)
                 {
                     metadataText = DecodeTextSmart(bytes);
                 }
             }
 
-            if (metadataText != null)
-            {
-                return BuildCcmPackage(
+            var pkg = metadataText != null
+                ? BuildCcmPackage(
                     sourcePath: archivePath,
                     isDirectory: false,
                     sizeBytes: fileInfo.Length,
                     lastModified: fileInfo.LastWriteTime,
                     metadataText: metadataText,
+                    entryPaths: entryNames)
+                : BuildStandardPackage(
+                    sourcePath: archivePath,
+                    isDirectory: false,
+                    sizeBytes: fileInfo.Length,
+                    lastModified: fileInfo.LastWriteTime,
                     entryPaths: entryNames);
+
+            if (pkg != null && isEncrypted)
+            {
+                pkg.IsEncrypted = true;
+                pkg.SuggestedPassword = guessedPassword;
             }
 
-            return BuildStandardPackage(
-                sourcePath: archivePath,
-                isDirectory: false,
-                sizeBytes: fileInfo.Length,
-                lastModified: fileInfo.LastWriteTime,
-                entryPaths: entryNames);
+            return pkg;
+        }
+        catch (ArchivePasswordException)
+        {
+            // Header-encrypted archive without a matching filename password: still surface it so the user can enter a password.
+            var fileInfo = new FileInfo(archivePath);
+            var title = CleanTitleFromPath(archivePath);
+            return new CampaignPackage
+            {
+                Id = archivePath,
+                Title = title,
+                Author = "加密压缩包",
+                Version = "-",
+                Description = "该压缩包已启用文件名加密，安装时需输入解压密码。",
+                Format = PackageFormat.Standard,
+                Kind = PackageKind.Campaign,
+                SourcePath = archivePath,
+                IsDirectory = false,
+                IsEncrypted = true,
+                SuggestedPassword = SevenZipClient.GuessPasswordFromFileName(archivePath),
+                SizeBytes = fileInfo.Exists ? fileInfo.Length : 0,
+                LastModified = fileInfo.Exists ? fileInfo.LastWriteTime : DateTime.Now,
+                Campaign = InferCampaignFromName(title)
+            };
         }
         catch
         {
@@ -181,7 +273,7 @@ public sealed partial class PackageScanner
                     entryPaths: relativeEntries);
             }
 
-            // Support top-level .SC2Mod component directories directly in the library
+            // Support top-level or nested .SC2Mod component directories
             if (dirPath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
             {
                 var modName = Path.GetFileName(dirPath);
@@ -203,6 +295,39 @@ public sealed partial class PackageScanner
                 return modPkg;
             }
 
+            // Support .SC2Map component directories as standalone Switcher maps
+            if (dirPath.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
+            {
+                var mapName = Path.GetFileName(dirPath);
+                var title = SuffixTagRegex().Replace(Path.GetFileNameWithoutExtension(mapName), "").Trim();
+                if (string.IsNullOrEmpty(title))
+                    title = Path.GetFileNameWithoutExtension(mapName);
+                var customSubdir = PayloadPathHelper.BuildCustomCampaignsSubdir(title);
+                var relMap = $"{customSubdir}/{mapName}";
+                var inferred = InferCampaignFromPaths([mapName]);
+                if (inferred == CampaignType.Unknown)
+                    inferred = InferCampaignFromName(title);
+
+                return new CampaignPackage
+                {
+                    Id = dirPath,
+                    Title = title,
+                    Author = "SC2Switcher 独立地图",
+                    Version = "-",
+                    Format = PackageFormat.Standard,
+                    Kind = PackageKind.LauncherCampaign,
+                    SourcePath = dirPath,
+                    IsDirectory = true,
+                    MapCount = 1,
+                    SizeBytes = 0,
+                    LastModified = dirInfo.LastWriteTime,
+                    Campaign = inferred,
+                    MapsSubdir = customSubdir,
+                    LauncherMapRelativePath = relMap,
+                    SwitcherMapCandidates = [relMap]
+                };
+            }
+
             // Treat as standard campaign or ModPatch if it contains .SC2Map or .SC2Mod
             return BuildStandardPackage(
                 sourcePath: dirPath,
@@ -215,6 +340,37 @@ public sealed partial class PackageScanner
         {
             return null;
         }
+    }
+
+    public static CampaignPackage InspectStandaloneMapFile(string mapFilePath)
+    {
+        var fileInfo = new FileInfo(mapFilePath);
+        var mapName = Path.GetFileName(mapFilePath);
+        var title = CleanTitleFromPath(mapFilePath);
+        var customSubdir = PayloadPathHelper.BuildCustomCampaignsSubdir(title);
+        var relMap = $"{customSubdir}/{mapName}";
+        var inferred = InferCampaignFromPaths([mapName]);
+        if (inferred == CampaignType.Unknown)
+            inferred = InferCampaignFromName(title);
+
+        return new CampaignPackage
+        {
+            Id = mapFilePath,
+            Title = title,
+            Author = "SC2Switcher 独立地图",
+            Version = "-",
+            Format = PackageFormat.Standard,
+            Kind = PackageKind.LauncherCampaign,
+            SourcePath = mapFilePath,
+            IsDirectory = false,
+            MapCount = 1,
+            SizeBytes = fileInfo.Exists ? fileInfo.Length : 0,
+            LastModified = fileInfo.Exists ? fileInfo.LastWriteTime : DateTime.Now,
+            Campaign = inferred,
+            MapsSubdir = customSubdir,
+            LauncherMapRelativePath = relMap,
+            SwitcherMapCandidates = [relMap]
+        };
     }
 
     public static CampaignPackage InspectStandaloneModFile(string modFilePath)

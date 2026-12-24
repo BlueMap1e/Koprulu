@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Koprulu.Core.Services;
 
@@ -9,8 +10,15 @@ namespace Koprulu.Core.Services;
 /// share native support for legacy GBK/CP936 filenames, Info-ZIP 0x7075 extra fields,
 /// RAR5, and solid LZMA2 archives.
 /// </summary>
-internal static class SevenZipClient
+internal static partial class SevenZipClient
 {
+    internal sealed record ArchiveListing(List<string> FilePaths, bool IsEncrypted);
+
+    [GeneratedRegex(@"(?:解压)?(?:密码|口令)\s*[:：=]?\s*([A-Za-z0-9_.\-@!#]{1,24})", RegexOptions.IgnoreCase)]
+    private static partial Regex ChinesePasswordRegex();
+
+    [GeneratedRegex(@"(?:^|[\s_\-\[\(（])(?:pwd|pass|pw|password)\s*[:：=]?\s*([A-Za-z0-9_.\-@!#]{1,24})", RegexOptions.IgnoreCase)]
+    private static partial Regex EnglishPasswordRegex();
     private static readonly Lock ToolLock = new();
     private static string? _cachedExePath;
 
@@ -66,10 +74,13 @@ internal static class SevenZipClient
         return Path.Combine(targetDir, "7z.exe");
     }
 
-    public static List<string> ListFileEntries(string archivePath)
+    public static List<string> ListFileEntries(string archivePath, string? password = null) =>
+        ListArchive(archivePath, password).FilePaths;
+
+    public static ArchiveListing ListArchive(string archivePath, string? password = null)
     {
         var exe = EnsureToolExtracted();
-        var args = BuildBaseArgs(["l", "-slt", "-sccUTF-8", "-ba", "-p"], archivePath);
+        var args = BuildBaseArgs(["l", "-slt", "-sccUTF-8", "-ba", FormatPasswordSwitch(password)], archivePath);
         var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
@@ -84,17 +95,21 @@ internal static class SevenZipClient
 
         if (proc.ExitCode != 0)
         {
+            if (IsWrongPasswordOutput(stderr) || IsWrongPasswordOutput(stdout))
+            {
+                throw new ArchivePasswordException("该压缩包已加密，需要正确的解压密码。");
+            }
             throw new InvalidOperationException(
                 $"7z 读取压缩包清单失败 (ExitCode={proc.ExitCode}): {stderr.Trim()}");
         }
 
-        return ParseSltFilePaths(stdout);
+        return ParseSltListing(stdout);
     }
 
-    public static byte[]? ReadEntryBytes(string archivePath, string entryPath)
+    public static byte[]? ReadEntryBytes(string archivePath, string entryPath, string? password = null)
     {
         var exe = EnsureToolExtracted();
-        var args = BuildBaseArgs(["x", "-so", "-sccUTF-8", "-p"], archivePath, entryPath);
+        var args = BuildBaseArgs(["x", "-so", "-sccUTF-8", FormatPasswordSwitch(password)], archivePath, entryPath);
         var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
@@ -114,11 +129,12 @@ internal static class SevenZipClient
         string archivePath,
         string destinationDir,
         CancellationToken ct = default,
-        IProgress<int>? extractPercentageProgress = null)
+        IProgress<int>? extractPercentageProgress = null,
+        string? password = null)
     {
         Directory.CreateDirectory(destinationDir);
         var exe = EnsureToolExtracted();
-        var args = BuildBaseArgs(["x", "-y", "-bsp1", "-sccUTF-8", "-p", $"-o{destinationDir}"], archivePath);
+        var args = BuildBaseArgs(["x", "-y", "-bsp1", "-sccUTF-8", FormatPasswordSwitch(password), $"-o{destinationDir}"], archivePath);
         var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
@@ -148,9 +164,43 @@ internal static class SevenZipClient
         if (proc.ExitCode != 0)
         {
             var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+            if (IsWrongPasswordOutput(detail))
+            {
+                throw new ArchivePasswordException("解压密码错误或压缩包已加密，请输入正确的解压密码。");
+            }
             throw new InvalidOperationException(
                 $"7z 解压失败 (ExitCode={proc.ExitCode}): {detail.Trim()}");
         }
+    }
+
+    public static string? GuessPasswordFromFileName(string archivePath)
+    {
+        var name = Path.GetFileNameWithoutExtension(archivePath);
+        if (string.IsNullOrWhiteSpace(name))
+            return null;
+
+        var cn = ChinesePasswordRegex().Match(name);
+        if (cn.Success && cn.Groups[1].Success)
+            return cn.Groups[1].Value;
+
+        var en = EnglishPasswordRegex().Match(name);
+        if (en.Success && en.Groups[1].Success)
+            return en.Groups[1].Value;
+
+        return null;
+    }
+
+    private static string FormatPasswordSwitch(string? password) =>
+        string.IsNullOrEmpty(password) ? "-p" : $"-p{password}";
+
+    private static bool IsWrongPasswordOutput(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+            return false;
+
+        return output.Contains("Wrong password", StringComparison.OrdinalIgnoreCase)
+               || output.Contains("Cannot open encrypted archive", StringComparison.OrdinalIgnoreCase)
+               || output.Contains("Can not open encrypted archive", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<string> ReadStdoutWithProgressAsync(StreamReader reader, IProgress<int>? progress)
@@ -247,9 +297,13 @@ internal static class SevenZipClient
         return psi;
     }
 
-    internal static List<string> ParseSltFilePaths(string sltOutput)
+    internal static List<string> ParseSltFilePaths(string sltOutput) =>
+        ParseSltListing(sltOutput).FilePaths;
+
+    internal static ArchiveListing ParseSltListing(string sltOutput)
     {
         var results = new List<string>();
+        bool archiveEncrypted = false;
         string? currentPath = null;
         bool isFolder = false;
 
@@ -274,6 +328,10 @@ internal static class SevenZipClient
             {
                 isFolder = true;
             }
+            else if (rawLine.StartsWith("Encrypted = +", StringComparison.Ordinal))
+            {
+                archiveEncrypted = true;
+            }
             else if (rawLine.StartsWith("Attributes = ", StringComparison.Ordinal))
             {
                 var attr = rawLine["Attributes = ".Length..];
@@ -287,6 +345,8 @@ internal static class SevenZipClient
             results.Add(currentPath.Replace('\\', '/').TrimStart('/'));
         }
 
-        return results;
+        return new ArchiveListing(results, archiveEncrypted);
     }
 }
+
+public sealed class ArchivePasswordException(string message) : InvalidOperationException(message);

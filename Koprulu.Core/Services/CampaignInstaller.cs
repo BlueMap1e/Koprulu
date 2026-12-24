@@ -47,7 +47,9 @@ public sealed class CampaignInstaller
         IReadOnlyDictionary<CampaignType, ActiveCampaignInfo>? currentActiveState,
         IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default,
-        IEnumerable<string>? protectedMods = null)
+        IEnumerable<string>? protectedMods = null,
+        string? archivePassword = null,
+        bool preserveExistingMaps = false)
     {
         if (package.Campaign == CampaignType.Unknown)
             throw new InvalidOperationException("无法确定该战役包的所属战役，请先在战役库中指定战役分类。");
@@ -60,14 +62,34 @@ public sealed class CampaignInstaller
             progress?.Report(new InstallProgress { Percentage = 5, Message = "正在校验游戏目录..." });
             EnsureGameDirectories(sc2RootPath);
 
-            progress?.Report(new InstallProgress { Percentage = 15, Message = $"正在清理 {package.Campaign.ToDisplayName()} 旧战役文件..." });
-            ClearCampaignFolder(package.Campaign, sc2RootPath, clearPrologue: package.HasLotvPrologue);
+            if (!preserveExistingMaps)
+            {
+                progress?.Report(new InstallProgress { Percentage = 15, Message = $"正在清理 {package.Campaign.ToDisplayName()} 旧战役文件..." });
+                ClearCampaignFolder(package.Campaign, sc2RootPath, clearPrologue: package.HasLotvPrologue);
+            }
+            else
+            {
+                progress?.Report(new InstallProgress { Percentage = 15, Message = $"正在准备向 {package.Campaign.ToDisplayName()} 增量覆盖..." });
+            }
 
             List<string> installedMods = package.IsDirectory
                 ? InstallFromDirectory(package, sc2RootPath, progress, ct)
-                : InstallFromArchive(package, sc2RootPath, progress, ct);
+                : InstallFromArchive(package, sc2RootPath, progress, ct, archivePassword: archivePassword);
 
-            CleanupUnusedCampaignMods(package.Campaign, sc2RootPath, currentActiveState, installedMods, progress, protectedMods);
+            if (!preserveExistingMaps)
+            {
+                CleanupUnusedCampaignMods(package.Campaign, sc2RootPath, currentActiveState, installedMods, progress, protectedMods);
+            }
+            else if (currentActiveState != null &&
+                     currentActiveState.TryGetValue(package.Campaign, out var previousInfo) &&
+                     previousInfo.InstalledMods.Count > 0)
+            {
+                installedMods = previousInfo.InstalledMods
+                    .Concat(installedMods)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(m => m, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
 
             progress?.Report(new InstallProgress { Percentage = 100, Message = $"已激活: {package.Title}" });
 
@@ -131,7 +153,8 @@ public sealed class CampaignInstaller
         CampaignPackage modPackage,
         string sc2RootPath,
         IProgress<InstallProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? archivePassword = null)
     {
         if (!StarCraftLocator.IsValidStarCraftDirectory(sc2RootPath))
             throw new DirectoryNotFoundException($"无效的星际争霸 II 目录: {sc2RootPath}");
@@ -176,7 +199,7 @@ public sealed class CampaignInstaller
             {
                 installedMods = modPackage.IsDirectory
                     ? InstallFromDirectory(modPackage, sc2RootPath, progress, ct, modsOnly: true)
-                    : InstallFromArchive(modPackage, sc2RootPath, progress, ct, modsOnly: true);
+                    : InstallFromArchive(modPackage, sc2RootPath, progress, ct, modsOnly: true, archivePassword: archivePassword);
             }
 
             if (installedMods.Count == 0)
@@ -198,7 +221,8 @@ public sealed class CampaignInstaller
         CampaignPackage package,
         string sc2RootPath,
         IProgress<InstallProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? archivePassword = null)
     {
         if (!package.IsLauncherCampaign || string.IsNullOrWhiteSpace(package.LauncherMapRelativePath))
             throw new InvalidOperationException("该包不是有效的 Switcher 独立地图战役包。");
@@ -211,9 +235,21 @@ public sealed class CampaignInstaller
             progress?.Report(new InstallProgress { Percentage = 10, Message = "正在校验 Maps 与 Mods 目录..." });
             EnsureGameDirectories(sc2RootPath);
 
-            var deployResult = package.IsDirectory
-                ? DeployDirectoryWithResult(package, sc2RootPath, progress, ct, modsOnly: false)
-                : DeployArchiveWithResult(package, sc2RootPath, progress, ct, modsOnly: false);
+            DeployResult deployResult;
+            if (!package.IsDirectory && package.SourcePath.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
+            {
+                deployResult = DeployStandaloneMapFile(package, sc2RootPath, progress);
+            }
+            else if (package.IsDirectory && package.SourcePath.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
+            {
+                deployResult = DeployStandaloneMapDirectory(package, sc2RootPath, progress, ct);
+            }
+            else
+            {
+                deployResult = package.IsDirectory
+                    ? DeployDirectoryWithResult(package, sc2RootPath, progress, ct, modsOnly: false)
+                    : DeployArchiveWithResult(package, sc2RootPath, progress, ct, modsOnly: false, archivePassword: archivePassword);
+            }
 
             if (deployResult.InstalledMaps.Count == 0)
                 throw new InvalidOperationException("该 Switcher 战役包中未找到可部署的 Maps 子目录地图。");
@@ -613,20 +649,76 @@ public sealed class CampaignInstaller
 
     private sealed record DeployResult(List<string> InstalledMods, List<string> InstalledMaps);
 
+    private static DeployResult DeployStandaloneMapFile(
+        CampaignPackage package,
+        string sc2RootPath,
+        IProgress<InstallProgress>? progress)
+    {
+        var mapsRoot = Path.Combine(sc2RootPath, "Maps");
+        var installedMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var mapRel = package.LauncherMapRelativePath!.Replace('\\', '/');
+        var destPath = ResolveLauncherMapDestPath(mapsRoot, mapRel, installedMaps);
+        var destDir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrEmpty(destDir))
+            Directory.CreateDirectory(destDir);
+
+        progress?.Report(new InstallProgress { Percentage = 60, Message = $"正在部署独立地图: {Path.GetFileName(package.SourcePath)}" });
+        CopyFileOverwrite(package.SourcePath, destPath);
+        return new DeployResult([], [.. installedMaps]);
+    }
+
+    private static DeployResult DeployStandaloneMapDirectory(
+        CampaignPackage package,
+        string sc2RootPath,
+        IProgress<InstallProgress>? progress,
+        CancellationToken ct)
+    {
+        var mapsRoot = Path.Combine(sc2RootPath, "Maps");
+        var installedMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var mapFolderRel = package.LauncherMapRelativePath!.Replace('\\', '/').TrimEnd('/');
+        var files = Directory.EnumerateFiles(package.SourcePath, "*", SearchOption.AllDirectories).ToList();
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var file = files[i];
+            var rel = PayloadPathHelper.Normalize(Path.GetRelativePath(package.SourcePath, file));
+            var fullRel = $"{mapFolderRel}/{rel}";
+            if (i == files.Count - 1 || i % 10 == 0)
+            {
+                progress?.Report(new InstallProgress
+                {
+                    Percentage = 20 + 75.0 * (i + 1) / Math.Max(1, files.Count),
+                    Message = $"正在部署独立地图: {Path.GetFileName(file)}"
+                });
+            }
+
+            var destPath = ResolveLauncherMapDestPath(mapsRoot, fullRel, installedMaps);
+            var destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(destDir))
+                Directory.CreateDirectory(destDir);
+            CopyFileOverwrite(file, destPath);
+        }
+
+        return new DeployResult([], [.. installedMaps]);
+    }
+
     private static List<string> InstallFromArchive(
         CampaignPackage package,
         string sc2RootPath,
         IProgress<InstallProgress>? progress,
         CancellationToken ct,
-        bool modsOnly = false)
-        => DeployArchiveWithResult(package, sc2RootPath, progress, ct, modsOnly).InstalledMods;
+        bool modsOnly = false,
+        string? archivePassword = null)
+        => DeployArchiveWithResult(package, sc2RootPath, progress, ct, modsOnly, archivePassword).InstalledMods;
 
     private static DeployResult DeployArchiveWithResult(
         CampaignPackage package,
         string sc2RootPath,
         IProgress<InstallProgress>? progress,
         CancellationToken ct,
-        bool modsOnly = false)
+        bool modsOnly = false,
+        string? archivePassword = null)
     {
         var stagingDir = CreateArchiveStagingDirectory(sc2RootPath);
         try
@@ -639,7 +731,7 @@ public sealed class CampaignInstaller
                     Percentage = 18 + 0.47 * pct,
                     Message = $"正在解压归档 ({pct}%)..."
                 }));
-            SevenZipClient.ExtractAll(package.SourcePath, stagingDir, ct, extractProgress);
+            SevenZipClient.ExtractAll(package.SourcePath, stagingDir, ct, extractProgress, archivePassword);
             return DeployFromSourceDirectory(stagingDir, package, sc2RootPath, progress, ct, modsOnly, startPct: 65, moveFromStaging: true);
         }
         finally
@@ -709,9 +801,10 @@ public sealed class CampaignInstaller
             .Select(f => PayloadPathHelper.Normalize(Path.GetRelativePath(sourceDir, f)))
             .ToList();
 
-        string? ccmPrefix = !modsOnly && package.Format == PackageFormat.Ccm
+        string? ccmPrefix = !modsOnly && (package.Format == PackageFormat.Ccm || package.IsEncrypted)
             ? GetCcmPrefix(normalizedList)
             : null;
+        bool useCcmLayout = package.Format == PackageFormat.Ccm || (package.IsEncrypted && ccmPrefix != null);
 
         var replacedMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var installedMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -729,7 +822,7 @@ public sealed class CampaignInstaller
             }
 
             var destPath = ResolveDestPath(
-                package, normalized, ccmPrefix, modsRoot, mapsRoot, campaignRoot, mapsCampaignBase, prologueRoot, replacedMods, installedMaps, modsOnly);
+                package, useCcmLayout, normalized, ccmPrefix, modsRoot, mapsRoot, campaignRoot, mapsCampaignBase, prologueRoot, replacedMods, installedMaps, modsOnly);
 
             if (destPath == null) continue;
 
@@ -760,6 +853,7 @@ public sealed class CampaignInstaller
 
     private static string? ResolveDestPath(
         CampaignPackage package,
+        bool useCcmLayout,
         string normalized,
         string? ccmPrefix,
         string modsRoot,
@@ -806,7 +900,7 @@ public sealed class CampaignInstaller
             return null;
         }
 
-        if (package.Format == PackageFormat.Ccm)
+        if (useCcmLayout)
         {
             var rel = (!string.IsNullOrEmpty(ccmPrefix) && normalized.StartsWith(ccmPrefix, StringComparison.OrdinalIgnoreCase))
                 ? normalized[ccmPrefix.Length..]

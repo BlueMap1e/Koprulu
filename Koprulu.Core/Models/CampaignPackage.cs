@@ -40,8 +40,16 @@ public sealed class CampaignPackage
     public string? LauncherMapRelativePath { get; set; }
     public List<string> SwitcherMapCandidates { get; init; } = [];
     public List<string> ModDependencies { get; init; } = new();
+    public bool IsEncrypted { get; set; }
+    public string? SuggestedPassword { get; set; }
     public long SizeBytes { get; init; }
     public DateTime LastModified { get; init; }
+
+    public bool IsPartialCampaignWarning =>
+        Kind == PackageKind.Campaign &&
+        Campaign != CampaignType.Unknown &&
+        MapCount > 0 &&
+        (Campaign == CampaignType.NCO ? MapCount < 5 : MapCount < 10);
 
     public string FormatBadge => Kind switch
     {

@@ -72,6 +72,10 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _hasMultipleSelectedLauncherMaps;
     [ObservableProperty] private string? _selectedLauncherMap;
     [ObservableProperty] private bool _isSelectedCampaignUnknown;
+    [ObservableProperty] private bool _isSelectedEncrypted;
+    [ObservableProperty] private string _selectedEncryptionMessage = string.Empty;
+    [ObservableProperty] private bool _isSelectedPartialCampaign;
+    [ObservableProperty] private string _selectedPartialCampaignMessage = string.Empty;
     [ObservableProperty] private bool _hasInstalledExtraMods;
     [ObservableProperty] private bool _hasInstalledLauncherCampaigns;
     [ObservableProperty] private string _editTitle = string.Empty;
@@ -231,6 +235,18 @@ public sealed partial class MainViewModel : ObservableObject
         IsSelectedLauncherInstalled = SelectedPackage is { Kind: PackageKind.LauncherCampaign } lp &&
                                       _settings.InstalledLauncherCampaigns.Any(c => c.Id.Equals(lp.Id, StringComparison.OrdinalIgnoreCase));
         IsSelectedCampaignUnknown = SelectedPackage is { Kind: PackageKind.Campaign, Campaign: CampaignType.Unknown };
+
+        IsSelectedEncrypted = SelectedPackage?.IsEncrypted == true;
+        SelectedEncryptionMessage = SelectedPackage is { IsEncrypted: true } encPkg
+            ? (!string.IsNullOrEmpty(encPkg.SuggestedPassword)
+                ? $"加密压缩包（已从文件名识别密码：{encPkg.SuggestedPassword}，安装时自动尝试）"
+                : "加密压缩包：安装时将提示输入解压密码。")
+            : string.Empty;
+
+        IsSelectedPartialCampaign = SelectedPackage?.IsPartialCampaignWarning == true;
+        SelectedPartialCampaignMessage = SelectedPackage is { IsPartialCampaignWarning: true } partPkg
+            ? $"该包仅包含 {partPkg.MapCount} 张地图，属于局部补丁或未完结战役。激活时可选择保留其余已装关卡并直接覆盖，避免误删完整战役。"
+            : string.Empty;
     }
 
     private void RefreshExtraMods()
@@ -418,6 +434,32 @@ public sealed partial class MainViewModel : ObservableObject
             if (confirm != MessageBoxResult.Yes) return;
         }
 
+        bool preserveExistingMaps = false;
+        if (target.Kind == PackageKind.Campaign && target.IsPartialCampaignWarning)
+        {
+            var choice = MessageBox.Show(
+                $"检测到「{target.Title}」仅包含 {target.MapCount} 张地图，可能是局部补丁或未完结战役。\n\n" +
+                "• 点击【是】：保留当前已安装的其他关卡，仅覆盖本包内的地图（推荐用于更新补丁）\n" +
+                "• 点击【否】：按常规流程先清空原有战役目录再安装\n" +
+                "• 点击【取消】：取消本次安装",
+                "局部地图补丁提示",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Warning);
+
+            if (choice == MessageBoxResult.Cancel)
+                return;
+
+            preserveExistingMaps = choice == MessageBoxResult.Yes;
+        }
+
+        string? archivePassword = target.SuggestedPassword;
+        if (target.IsEncrypted && string.IsNullOrEmpty(archivePassword))
+        {
+            archivePassword = PasswordPromptWindow.Show(target.Title, isRetry: false);
+            if (archivePassword == null)
+                return;
+        }
+
         IsBusy = true;
         ProgressPercentage = 0;
         var progress = new Progress<InstallProgress>(p =>
@@ -428,32 +470,61 @@ public sealed partial class MainViewModel : ObservableObject
 
         try
         {
-            if (target.IsModPatch)
+            while (true)
             {
-                var extraInfo = await _installer.InstallExtraModAsync(target, Sc2Path, progress);
-                _settings.InstalledExtraMods.RemoveAll(m => m.Id.Equals(extraInfo.Id, StringComparison.OrdinalIgnoreCase));
-                _settings.InstalledExtraMods.Add(extraInfo);
-                _settingsService.SaveSettings(_settings);
-                RefreshExtraMods();
-                AppendLog($"已安装 Mod 补丁: {target.Title}（{string.Join(", ", extraInfo.InstalledMods)}）");
-            }
-            else if (target.IsLauncherCampaign)
-            {
-                var launcherInfo = await _installer.InstallLauncherCampaignAsync(target, Sc2Path, progress);
-                _settings.InstalledLauncherCampaigns.RemoveAll(c => c.Id.Equals(launcherInfo.Id, StringComparison.OrdinalIgnoreCase));
-                _settings.InstalledLauncherCampaigns.Add(launcherInfo);
-                _settingsService.SaveSettings(_settings);
-                RefreshLauncherCampaigns();
-                AppendLog($"已安装 Switcher 战役: {target.Title}（入口: {launcherInfo.LauncherMapRelativePath}，Mod: {launcherInfo.InstalledMods.Count} 个）");
-            }
-            else
-            {
-                var activeInfo = await _installer.InstallAsync(
-                    target, Sc2Path, _activeState, progress, protectedMods: GetProtectedModNames());
-                _activeState[target.Campaign] = activeInfo;
-                _settingsService.SaveActiveState(_activeState);
-                RefreshActiveState();
-                AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({target.FormatBadge})，部署 Mod: {activeInfo.InstalledMods.Count} 个");
+                try
+                {
+                    if (target.IsModPatch)
+                    {
+                        var extraInfo = await _installer.InstallExtraModAsync(
+                            target, Sc2Path, progress, archivePassword: archivePassword);
+                        _settings.InstalledExtraMods.RemoveAll(m => m.Id.Equals(extraInfo.Id, StringComparison.OrdinalIgnoreCase));
+                        _settings.InstalledExtraMods.Add(extraInfo);
+                        _settingsService.SaveSettings(_settings);
+                        RefreshExtraMods();
+                        AppendLog($"已安装 Mod 补丁: {target.Title}（{string.Join(", ", extraInfo.InstalledMods)}）");
+                    }
+                    else if (target.IsLauncherCampaign)
+                    {
+                        var launcherInfo = await _installer.InstallLauncherCampaignAsync(
+                            target, Sc2Path, progress, archivePassword: archivePassword);
+                        _settings.InstalledLauncherCampaigns.RemoveAll(c => c.Id.Equals(launcherInfo.Id, StringComparison.OrdinalIgnoreCase));
+                        _settings.InstalledLauncherCampaigns.Add(launcherInfo);
+                        _settingsService.SaveSettings(_settings);
+                        RefreshLauncherCampaigns();
+                        AppendLog($"已安装 Switcher 战役: {target.Title}（入口: {launcherInfo.LauncherMapRelativePath}，Mod: {launcherInfo.InstalledMods.Count} 个）");
+                    }
+                    else
+                    {
+                        var activeInfo = await _installer.InstallAsync(
+                            target,
+                            Sc2Path,
+                            _activeState,
+                            progress,
+                            protectedMods: GetProtectedModNames(),
+                            archivePassword: archivePassword,
+                            preserveExistingMaps: preserveExistingMaps);
+                        _activeState[target.Campaign] = activeInfo;
+                        _settingsService.SaveActiveState(_activeState);
+                        RefreshActiveState();
+                        var modeTag = preserveExistingMaps ? "增量覆盖" : target.FormatBadge;
+                        AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({modeTag})，部署 Mod: {activeInfo.InstalledMods.Count} 个");
+                    }
+
+                    break;
+                }
+                catch (ArchivePasswordException)
+                {
+                    target.IsEncrypted = true;
+                    var retryPwd = PasswordPromptWindow.Show(target.Title, isRetry: true);
+                    if (retryPwd == null)
+                    {
+                        StatusMessage = "已取消安装加密压缩包";
+                        AppendLog($"已取消安装加密压缩包: {target.Title}");
+                        break;
+                    }
+                    archivePassword = retryPwd;
+                }
             }
         }
         catch (Exception ex)
@@ -806,7 +877,9 @@ public sealed partial class MainViewModel : ObservableObject
     public async Task ImportDroppedFilesAsync(string[] paths)
     {
         var archives = paths.Where(p =>
-            (PackageScanner.IsSupportedArchive(p) || p.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+            (PackageScanner.IsSupportedArchive(p)
+             || p.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase)
+             || p.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
             && File.Exists(p)).ToList();
         if (archives.Count == 0) return;
 

@@ -821,6 +821,161 @@ public sealed class KopruluTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(sc2Dir, @"Maps\CustomCampaigns\净化者建筑模型库")));
     }
 
+    [Fact]
+    public async Task ScannerAndInstaller_ScanNestedStandaloneModsAndMapsWithoutSwallowingCategoryFolders()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibNested");
+        var scoreDir = Path.Combine(libDir, "Score");
+        var storiesDir = Path.Combine(libDir, "Stories");
+        var mapComponentDir = Path.Combine(storiesDir, "ExpandedPreview.SC2Map");
+        Directory.CreateDirectory(scoreDir);
+        Directory.CreateDirectory(storiesDir);
+        Directory.CreateDirectory(mapComponentDir);
+
+        var nestedMod = Path.Combine(scoreDir, "SCORE-Test.SC2Mod");
+        await File.WriteAllTextAsync(nestedMod, "mod-bytes");
+
+        var nestedMap = Path.Combine(storiesDir, "SoloMission.SC2Map");
+        await File.WriteAllTextAsync(nestedMap, "map-bytes");
+
+        await File.WriteAllTextAsync(Path.Combine(mapComponentDir, "MapScript.galaxy"), "galaxy-code");
+
+        CreateZipIn(storiesDir, "SideStory.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "wol-map"
+        });
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+
+        // Should find 4 items: SCORE-Test.SC2Mod, SoloMission.SC2Map, ExpandedPreview.SC2Map, SideStory.zip
+        // Must NOT treat "Score" or "Stories" or "LibNested" as fake ModPatch directories.
+        Assert.Equal(4, pkgs.Count);
+        Assert.Single(pkgs, p => p.SourcePath == nestedMod && p.IsModPatch);
+        Assert.Single(pkgs, p => p.SourcePath == nestedMap && p.IsLauncherCampaign);
+        Assert.Single(pkgs, p => p.SourcePath == mapComponentDir && p.IsLauncherCampaign && p.IsDirectory);
+        Assert.Single(pkgs, p => p.Title == "SideStory" && p.Campaign == CampaignType.WoL);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var soloPkg = pkgs.Single(p => p.SourcePath == nestedMap);
+        var expandedPkg = pkgs.Single(p => p.SourcePath == mapComponentDir);
+
+        var soloActive = await installer.InstallLauncherCampaignAsync(soloPkg, sc2Dir);
+        var expandedActive = await installer.InstallLauncherCampaignAsync(expandedPkg, sc2Dir);
+
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\CustomCampaigns\SoloMission\SoloMission.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\CustomCampaigns\ExpandedPreview\ExpandedPreview.SC2Map\MapScript.galaxy")));
+
+        await installer.UninstallLauncherCampaignAsync(soloActive, sc2Dir, remainingLauncherCampaigns: [expandedActive]);
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Maps\CustomCampaigns\SoloMission\SoloMission.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Maps\CustomCampaigns\ExpandedPreview\ExpandedPreview.SC2Map\MapScript.galaxy")));
+    }
+
+    [Fact]
+    public async Task ScannerAndInstaller_DetectEncryptedArchiveAndGuessFilenamePassword()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibEncrypted");
+        var srcDir = Path.Combine(_tempRoot, "SrcEncrypted");
+        Directory.CreateDirectory(libDir);
+        Directory.CreateDirectory(Path.Combine(srcDir, "Maps", "campaign"));
+        await File.WriteAllTextAsync(Path.Combine(srcDir, "Maps", "campaign", "thanson01.SC2Map"), "secret-map");
+
+        var sevenZipDir = Path.Combine(_tempRoot, "7zTool");
+        Directory.CreateDirectory(sevenZipDir);
+        var asm = typeof(PackageScanner).Assembly;
+        foreach (var (res, file) in new[]
+        {
+            ("Koprulu.Core.Assets.7zip.7z.exe", "7z.exe"),
+            ("Koprulu.Core.Assets.7zip.7z.dll", "7z.dll")
+        })
+        {
+            using var s = asm.GetManifestResourceStream(res)!;
+            using var fs = File.Create(Path.Combine(sevenZipDir, file));
+            await s.CopyToAsync(fs);
+        }
+
+        var zipWithHint = Path.Combine(libDir, "加密测试_解压密码123.zip");
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = Path.Combine(sevenZipDir, "7z.exe"),
+            WorkingDirectory = srcDir,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in new[] { "a", "-tzip", "-p123", zipWithHint, "Maps" })
+            psi.ArgumentList.Add(arg);
+        using (var proc = System.Diagnostics.Process.Start(psi)!)
+        {
+            await proc.WaitForExitAsync();
+            Assert.Equal(0, proc.ExitCode);
+        }
+
+        var scanner = new PackageScanner();
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.True(pkg.IsEncrypted);
+        Assert.Equal("123", pkg.SuggestedPassword);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        await Assert.ThrowsAsync<ArchivePasswordException>(() =>
+            installer.InstallAsync(pkg, sc2Dir, null, archivePassword: "wrong"));
+
+        var active = await installer.InstallAsync(pkg, sc2Dir, null, archivePassword: pkg.SuggestedPassword);
+        Assert.Equal("secret-map", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Equal(CampaignType.WoL, active.Campaign);
+    }
+
+    [Fact]
+    public async Task Installer_PreserveExistingMapsOverlaysPartialPatchWithoutWipingBaseCampaign()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibPartial");
+        Directory.CreateDirectory(libDir);
+
+        CreateZipIn(libDir, "BaseWoL.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "base-1",
+            ["Maps/campaign/traynor01.SC2Map"] = "base-2",
+            ["Mods/BaseMod.SC2Mod"] = "base-mod"
+        });
+
+        CreateZipIn(libDir, "PatchWoL.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "patched-1",
+            ["Mods/PatchMod.SC2Mod"] = "patch-mod"
+        });
+
+        var scanner = new PackageScanner();
+        var pkgs = await scanner.ScanAsync([libDir]);
+        var basePkg = pkgs.Single(p => p.Title == "BaseWoL");
+        var patchPkg = pkgs.Single(p => p.Title == "PatchWoL");
+
+        Assert.True(patchPkg.IsPartialCampaignWarning);
+
+        var sc2Dir = Path.Combine(_tempRoot, "StarCraft II");
+        Directory.CreateDirectory(sc2Dir);
+        await File.WriteAllTextAsync(Path.Combine(sc2Dir, "StarCraft II.exe"), "fake");
+
+        var installer = new CampaignInstaller();
+        var state = new Dictionary<CampaignType, ActiveCampaignInfo>();
+        state[CampaignType.WoL] = await installer.InstallAsync(basePkg, sc2Dir, state);
+        state[CampaignType.WoL] = await installer.InstallAsync(
+            patchPkg, sc2Dir, state, preserveExistingMaps: true);
+
+        Assert.Equal("patched-1", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Equal("base-2", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\traynor01.SC2Map")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\BaseMod.SC2Mod")));
+        Assert.True(File.Exists(Path.Combine(sc2Dir, @"Mods\PatchMod.SC2Mod")));
+        Assert.Contains("BaseMod.SC2Mod", state[CampaignType.WoL].InstalledMods);
+        Assert.Contains("PatchMod.SC2Mod", state[CampaignType.WoL].InstalledMods);
+    }
+
     private static string CreateZipIn(string dir, string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(dir, fileName);
