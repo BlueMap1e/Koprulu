@@ -95,12 +95,29 @@ internal static class PayloadPathHelper
         out string launcherMapRelativePath,
         out List<string> mapCandidates)
     {
+        var pathList = normalizedPaths as IReadOnlyCollection<string> ?? [.. normalizedPaths];
+        var mapRoots = ExtractDistinctMapPayloadPaths(pathList);
+        return TryDetectLauncherLayout(
+            pathList,
+            mapRoots,
+            isCanonicalCampaignMapName,
+            out mapsSubdir,
+            out launcherMapRelativePath,
+            out mapCandidates);
+    }
+
+    public static bool TryDetectLauncherLayout(
+        IReadOnlyCollection<string> pathList,
+        IReadOnlyList<string> mapRoots,
+        Func<string, bool> isCanonicalCampaignMapName,
+        out string mapsSubdir,
+        out string launcherMapRelativePath,
+        out List<string> mapCandidates)
+    {
         mapsSubdir = string.Empty;
         launcherMapRelativePath = string.Empty;
         mapCandidates = [];
 
-        var pathList = normalizedPaths as IReadOnlyCollection<string> ?? [.. normalizedPaths];
-        var mapRoots = ExtractDistinctMapPayloadPaths(pathList);
         if (mapRoots.Count == 0)
             return false;
 

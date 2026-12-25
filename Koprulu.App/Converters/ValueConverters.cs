@@ -31,19 +31,19 @@ public sealed class InverseBoolToVisibilityConverter : IValueConverter
         => throw new NotSupportedException();
 }
 
+public sealed class InverseBoolConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is bool b ? !b : true;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is bool b ? !b : false;
+}
+
 public sealed class NullToVisibilityConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         => value != null ? Visibility.Visible : Visibility.Collapsed;
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-        => throw new NotSupportedException();
-}
-
-public sealed class CampaignDisplayConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-        => value is CampaignType c ? c.ToDisplayName() : "未分类";
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
         => throw new NotSupportedException();
@@ -71,13 +71,26 @@ public sealed class FileSizeConverter : IValueConverter
         => throw new NotSupportedException();
 }
 
+internal static class BrushHelper
+{
+    public static SolidColorBrush CreateFrozen(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    public static SolidColorBrush CreateFrozen(byte r, byte g, byte b) =>
+        CreateFrozen(255, r, g, b);
+}
+
 public sealed class CampaignAccentBrushConverter : IValueConverter
 {
-    private static readonly SolidColorBrush WolBrush = new(Color.FromRgb(56, 189, 248));   // Terran Blue
-    private static readonly SolidColorBrush HotsBrush = new(Color.FromRgb(192, 132, 252)); // Zerg Purple
-    private static readonly SolidColorBrush LotvBrush = new(Color.FromRgb(250, 204, 21));  // Protoss Gold
-    private static readonly SolidColorBrush NcoBrush = new(Color.FromRgb(45, 212, 191));   // Ghost Teal
-    private static readonly SolidColorBrush UnknownBrush = new(Color.FromRgb(148, 163, 184));
+    private static readonly SolidColorBrush WolBrush = BrushHelper.CreateFrozen(56, 189, 248);   // Terran Blue
+    private static readonly SolidColorBrush HotsBrush = BrushHelper.CreateFrozen(192, 132, 252); // Zerg Purple
+    private static readonly SolidColorBrush LotvBrush = BrushHelper.CreateFrozen(250, 204, 21);  // Protoss Gold
+    private static readonly SolidColorBrush NcoBrush = BrushHelper.CreateFrozen(45, 212, 191);   // Ghost Teal
+    private static readonly SolidColorBrush UnknownBrush = BrushHelper.CreateFrozen(148, 163, 184);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         => value is CampaignType c ? c switch
@@ -111,10 +124,10 @@ public sealed class CampaignBadgeTextConverter : IValueConverter
 
 public sealed class FormatBadgeBrushConverter : IValueConverter
 {
-    private static readonly SolidColorBrush CcmBrush = new(Color.FromArgb(65, 56, 189, 248));
-    private static readonly SolidColorBrush StdBrush = new(Color.FromArgb(65, 245, 158, 11));
-    private static readonly SolidColorBrush LauncherBrush = new(Color.FromArgb(65, 16, 185, 129));
-    private static readonly SolidColorBrush DefaultBrush = new(Color.FromArgb(45, 148, 163, 184));
+    private static readonly SolidColorBrush CcmBrush = BrushHelper.CreateFrozen(65, 56, 189, 248);
+    private static readonly SolidColorBrush StdBrush = BrushHelper.CreateFrozen(65, 245, 158, 11);
+    private static readonly SolidColorBrush LauncherBrush = BrushHelper.CreateFrozen(65, 16, 185, 129);
+    private static readonly SolidColorBrush DefaultBrush = BrushHelper.CreateFrozen(45, 148, 163, 184);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {

@@ -10,7 +10,7 @@ Set-Location $root
 if ([string]::IsNullOrWhiteSpace($Version)) {
     [xml]$csproj = Get-Content -LiteralPath (Join-Path $root "Koprulu.App\Koprulu.App.csproj")
     $Version = ($csproj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.2.1" }
+    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "1.3.0" }
 }
 
 Write-Host "=== 1. Running unit tests (v$Version) ===" -ForegroundColor Cyan

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\publish\Koprulu-win-x64\Koprulu.exe"
@@ -22,6 +22,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
 SetupIconFile=..\Koprulu.App\Assets\koprulu.ico
 UninstallDisplayIcon={app}\Koprulu.exe
 LicenseFile=..\LICENSE

@@ -14,7 +14,6 @@ public sealed partial class ActiveCampaignCardViewModel : ObservableObject
 {
     public CampaignType Campaign { get; }
     public string CampaignName => Campaign.ToDisplayName();
-    public string ShortCode => Campaign.ToShortCode();
 
     [ObservableProperty] private string _title = "暴雪原版战役";
     [ObservableProperty] private string _author = "Blizzard";
@@ -40,20 +39,40 @@ public sealed partial class ActiveCampaignCardViewModel : ObservableObject
 public sealed partial class MainViewModel : ObservableObject
 {
     private readonly SettingsService _settingsService = new();
-    private readonly PackageScanner _scanner = new();
+    private readonly PackageScanner _scanner;
+    private readonly PackageImporter _importer = new();
     private readonly CampaignInstaller _installer = new();
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly Wpf.Ui.Controls.WindowBackdropType _backdropType;
 
     private AppSettings _settings = new();
     private Dictionary<CampaignType, ActiveCampaignInfo> _activeState = new();
     private List<CampaignPackage> _allPackages = [];
+    private bool _isLoadingConfiguration;
+
+    public event Action? UiLayoutResetRequested;
 
     public string StorageModeDisplay => _settingsService.ModeDisplayName;
     public string DataDirectoryPath => _settingsService.DataDirectory;
 
+    public static Version CurrentAppVersion =>
+        typeof(MainViewModel).Assembly.GetName().Version is { } v
+            ? UpdateChecker.NormalizeVersion(v)
+            : new Version(1, 2, 1, 0);
+
+    public string AppVersionDisplay =>
+        $"v{CurrentAppVersion.Major}.{CurrentAppVersion.Minor}.{CurrentAppVersion.Build}";
+
     [ObservableProperty] private int _selectedNavIndex;
     [ObservableProperty] private string _sc2Path = string.Empty;
     [ObservableProperty] private bool _isSc2PathValid;
-    [ObservableProperty] private bool _isDarkTheme = true;
+    [ObservableProperty] private int _themeModeIndex; // 0=Auto, 1=Light, 2=Dark
+    [ObservableProperty] private bool _isCheckingUpdates;
+    [ObservableProperty] private string _updateStatusText = "点击检查 GitHub 最新版本";
+
+    public AppThemeMode ThemeMode => Enum.IsDefined((AppThemeMode)ThemeModeIndex)
+        ? (AppThemeMode)ThemeModeIndex
+        : AppThemeMode.Auto;
 
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private double _progressPercentage;
@@ -99,18 +118,61 @@ public sealed partial class MainViewModel : ObservableObject
     public ObservableCollection<string> LibraryPaths { get; } = [];
     public ObservableCollection<string> Logs { get; } = [];
 
-    public MainViewModel()
+    public MainViewModel(Wpf.Ui.Controls.WindowBackdropType backdropType = Wpf.Ui.Controls.WindowBackdropType.Mica)
     {
+        _backdropType = backdropType;
+        _scanner = new PackageScanner(Path.Combine(_settingsService.DataDirectory, "scan_cache.json"));
         LoadConfiguration();
+    }
+
+    public (double? Width, double? Height, bool IsMaximized, double? SidebarWidth) GetSavedWindowLayout() =>
+        (_settings.WindowWidth, _settings.WindowHeight, _settings.IsWindowMaximized, _settings.SidebarWidth);
+
+    public void SaveWindowLayout(double width, double height, bool isMaximized, double sidebarWidth)
+    {
+        if (width >= 400 && height >= 300)
+        {
+            _settings.WindowWidth = Math.Round(width, 0);
+            _settings.WindowHeight = Math.Round(height, 0);
+        }
+        _settings.IsWindowMaximized = isMaximized;
+        if (sidebarWidth >= 120)
+        {
+            _settings.SidebarWidth = Math.Round(sidebarWidth, 0);
+        }
+        _settingsService.SaveSettings(_settings);
+    }
+
+    public void CancelPendingOperations()
+    {
+        if (!_shutdownCts.IsCancellationRequested)
+        {
+            _shutdownCts.Cancel();
+        }
     }
 
     private void LoadConfiguration()
     {
-        _settings = _settingsService.LoadSettings();
-        _activeState = _settingsService.LoadActiveState();
+        _isLoadingConfiguration = true;
+        try
+        {
+            _settings = _settingsService.LoadSettings();
+            _activeState = _settingsService.LoadActiveState();
 
-        IsDarkTheme = _settings.DarkTheme;
-        ApplyTheme(IsDarkTheme);
+            var resolvedTheme = _settings.ResolveThemeMode();
+            _settings.ThemeMode = resolvedTheme;
+            _settings.DarkTheme = resolvedTheme == AppThemeMode.Dark;
+            ThemeModeIndex = (int)resolvedTheme;
+            ApplyTheme(resolvedTheme, _backdropType);
+
+            var savedNav = _settings.LastWorkspaceNavIndex is 0 or 1 ? _settings.LastWorkspaceNavIndex : 0;
+            _settings.LastWorkspaceNavIndex = savedNav;
+            SelectedNavIndex = savedNav;
+        }
+        finally
+        {
+            _isLoadingConfiguration = false;
+        }
 
         if (string.IsNullOrWhiteSpace(_settings.StarCraft2Path) ||
             !StarCraftLocator.IsValidStarCraftDirectory(_settings.StarCraft2Path))
@@ -153,11 +215,28 @@ public sealed partial class MainViewModel : ObservableObject
         await ScanLibraryAsync();
     }
 
-    partial void OnIsDarkThemeChanged(bool value)
+    partial void OnSelectedNavIndexChanged(int value)
     {
-        _settings.DarkTheme = value;
+        if (_isLoadingConfiguration || value is not (0 or 1))
+            return;
+
+        if (_settings.LastWorkspaceNavIndex != value)
+        {
+            _settings.LastWorkspaceNavIndex = value;
+            _settingsService.SaveSettings(_settings);
+        }
+    }
+
+    partial void OnThemeModeIndexChanged(int value)
+    {
+        if (_isLoadingConfiguration)
+            return;
+
+        var mode = ThemeMode;
+        _settings.ThemeMode = mode;
+        _settings.DarkTheme = mode == AppThemeMode.Dark;
         _settingsService.SaveSettings(_settings);
-        ApplyTheme(value);
+        ApplyTheme(mode, _backdropType);
     }
 
     partial void OnSearchQueryChanged(string value) => ApplyFilters();
@@ -275,9 +354,20 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.InstalledExtraMods.SelectMany(m => m.InstalledMods)
             .Concat(_settings.InstalledLauncherCampaigns.SelectMany(c => c.InstalledMods));
 
-    private static void ApplyTheme(bool dark)
+    private static void ApplyTheme(AppThemeMode mode, Wpf.Ui.Controls.WindowBackdropType backdropType)
     {
-        ApplicationThemeManager.Apply(dark ? ApplicationTheme.Dark : ApplicationTheme.Light);
+        switch (mode)
+        {
+            case AppThemeMode.Light:
+                ApplicationThemeManager.Apply(ApplicationTheme.Light, backdropType);
+                break;
+            case AppThemeMode.Dark:
+                ApplicationThemeManager.Apply(ApplicationTheme.Dark, backdropType);
+                break;
+            default:
+                ApplicationThemeManager.ApplySystemTheme();
+                break;
+        }
     }
 
     public void RefreshActiveState()
@@ -306,11 +396,18 @@ public sealed partial class MainViewModel : ObservableObject
         StatusMessage = "正在扫描战役库...";
         try
         {
-            _allPackages = await _scanner.ScanAsync(LibraryPaths, _settings.Overrides);
+            _allPackages = await _scanner.ScanAsync(LibraryPaths, _settings.Overrides, _shutdownCts.Token);
             SyncInstalledLauncherAvailableMaps();
             ApplyFilters();
-            StatusMessage = $"扫描完成，共发现 {_allPackages.Count} 个战役包（扫描目录数: {LibraryPaths.Count}）";
+            var summary = _scanner.LastScanSummary;
+            StatusMessage = summary != null
+                ? $"扫描完成，共发现 {_allPackages.Count} 个战役包（耗时 {summary.ElapsedMs} ms，缓存命中 {summary.CacheHits} 个 / 扫描 {summary.CacheMisses} 个）"
+                : $"扫描完成，共发现 {_allPackages.Count} 个战役包（扫描目录数: {LibraryPaths.Count}）";
             AppendLog(StatusMessage);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "扫描已取消";
         }
         catch (Exception ex)
         {
@@ -401,7 +498,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         if (!IsSc2PathValid)
         {
-            MessageBox.Show("请先在“设置”中指定有效的《星际争霸 II》目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppDialog.ShowWarning("请先在“设置”中指定有效的《星际争霸 II》目录。", "Koprulu");
             SelectedNavIndex = 2;
             return;
         }
@@ -415,36 +512,35 @@ public sealed partial class MainViewModel : ObservableObject
             }
             else
             {
-                MessageBox.Show("该战役包尚未识别出所属战役（自由之翼/虫群之心/虚空之遗/诺娃），请先在右侧编辑面板指定分类。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Information);
+                AppDialog.ShowInfo("该战役包尚未识别出所属战役（自由之翼/虫群之心/虚空之遗/诺娃），请先在右侧编辑面板指定分类。", "Koprulu");
                 return;
             }
         }
 
         if (StarCraftLocator.IsStarCraftRunning())
         {
-            var confirm = MessageBox.Show(
-                target.IsModPatch
-                    ? "检测到《星际争霸 II》正在运行，部署 Mod 补丁可能导致文件被占用失败。\n是否仍要继续？"
-                    : target.IsLauncherCampaign
-                        ? "检测到《星际争霸 II》正在运行，部署 Switcher 战役可能导致文件被占用失败。\n是否仍要继续？"
-                        : "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？",
-                "游戏正在运行",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (confirm != MessageBoxResult.Yes) return;
+            var runningMsg = target.IsModPatch
+                ? "检测到《星际争霸 II》正在运行，部署 Mod 补丁可能导致文件被占用失败。\n是否仍要继续？"
+                : target.IsLauncherCampaign
+                    ? "检测到《星际争霸 II》正在运行，部署 Switcher 战役可能导致文件被占用失败。\n是否仍要继续？"
+                    : "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？";
+            if (!AppDialog.ConfirmYesNo(runningMsg, "游戏正在运行", AppDialogIcon.Warning, "继续", "取消"))
+                return;
         }
 
         bool preserveExistingMaps = false;
         if (target.Kind == PackageKind.Campaign && target.IsPartialCampaignWarning)
         {
-            var choice = MessageBox.Show(
+            var choice = AppDialog.AskYesNoCancel(
                 $"检测到「{target.Title}」仅包含 {target.MapCount} 张地图，可能是局部补丁或未完结战役。\n\n" +
-                "• 点击【是】：保留当前已安装的其他关卡，仅覆盖本包内的地图（推荐用于更新补丁）\n" +
-                "• 点击【否】：按常规流程先清空原有战役目录再安装\n" +
-                "• 点击【取消】：取消本次安装",
+                "• 保留并覆盖：保留当前已安装的其他关卡，仅覆盖本包内的地图（推荐用于更新补丁）\n" +
+                "• 清空重装：按常规流程先清空原有战役目录再安装\n" +
+                "• 取消：取消本次安装",
                 "局部地图补丁提示",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Warning);
+                AppDialogIcon.Warning,
+                yesText: "保留并覆盖",
+                noText: "清空重装",
+                cancelText: "取消");
 
             if (choice == MessageBoxResult.Cancel)
                 return;
@@ -462,11 +558,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         IsBusy = true;
         ProgressPercentage = 0;
-        var progress = new Progress<InstallProgress>(p =>
-        {
-            ProgressPercentage = p.Percentage;
-            StatusMessage = p.Message;
-        });
+        var progress = CreateProgressReporter();
 
         try
         {
@@ -477,7 +569,7 @@ public sealed partial class MainViewModel : ObservableObject
                     if (target.IsModPatch)
                     {
                         var extraInfo = await _installer.InstallExtraModAsync(
-                            target, Sc2Path, progress, archivePassword: archivePassword);
+                            target, Sc2Path, progress, _shutdownCts.Token, archivePassword: archivePassword);
                         _settings.InstalledExtraMods.RemoveAll(m => m.Id.Equals(extraInfo.Id, StringComparison.OrdinalIgnoreCase));
                         _settings.InstalledExtraMods.Add(extraInfo);
                         _settingsService.SaveSettings(_settings);
@@ -487,7 +579,7 @@ public sealed partial class MainViewModel : ObservableObject
                     else if (target.IsLauncherCampaign)
                     {
                         var launcherInfo = await _installer.InstallLauncherCampaignAsync(
-                            target, Sc2Path, progress, archivePassword: archivePassword);
+                            target, Sc2Path, progress, _shutdownCts.Token, archivePassword: archivePassword);
                         _settings.InstalledLauncherCampaigns.RemoveAll(c => c.Id.Equals(launcherInfo.Id, StringComparison.OrdinalIgnoreCase));
                         _settings.InstalledLauncherCampaigns.Add(launcherInfo);
                         _settingsService.SaveSettings(_settings);
@@ -501,6 +593,7 @@ public sealed partial class MainViewModel : ObservableObject
                             Sc2Path,
                             _activeState,
                             progress,
+                            _shutdownCts.Token,
                             protectedMods: GetProtectedModNames(),
                             archivePassword: archivePassword,
                             preserveExistingMaps: preserveExistingMaps);
@@ -531,7 +624,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             StatusMessage = $"安装失败: {ex.Message}";
             AppendLog($"安装失败: {ex.Message}");
-            MessageBox.Show(ex.Message, "安装失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            AppDialog.ShowError(ex.Message, "安装失败");
         }
         finally
         {
@@ -543,20 +636,11 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task RestoreCampaignAsync(CampaignType campaign)
     {
         if (IsBusy || !IsSc2PathValid) return;
-
-        if (StarCraftLocator.IsStarCraftRunning())
-        {
-            MessageBox.Show("请先关闭《星际争霸 II》再还原原版战役。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+        if (!EnsureGameClosed("还原原版战役")) return;
 
         IsBusy = true;
         ProgressPercentage = 0;
-        var progress = new Progress<InstallProgress>(p =>
-        {
-            ProgressPercentage = p.Percentage;
-            StatusMessage = p.Message;
-        });
+        var progress = CreateProgressReporter();
 
         try
         {
@@ -571,7 +655,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             StatusMessage = $"还原失败: {ex.Message}";
             AppendLog($"还原失败: {ex.Message}");
-            MessageBox.Show(ex.Message, "还原失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            AppDialog.ShowError(ex.Message, "还原失败");
         }
         finally
         {
@@ -632,20 +716,11 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task UninstallExtraModAsync(ActiveExtraModInfo? modInfo)
     {
         if (modInfo == null || IsBusy || !IsSc2PathValid) return;
-
-        if (StarCraftLocator.IsStarCraftRunning())
-        {
-            MessageBox.Show("请先关闭《星际争霸 II》再卸载 Mod 补丁。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+        if (!EnsureGameClosed("卸载 Mod 补丁")) return;
 
         IsBusy = true;
         ProgressPercentage = 0;
-        var progress = new Progress<InstallProgress>(p =>
-        {
-            ProgressPercentage = p.Percentage;
-            StatusMessage = p.Message;
-        });
+        var progress = CreateProgressReporter();
 
         try
         {
@@ -663,7 +738,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             StatusMessage = $"卸载失败: {ex.Message}";
             AppendLog($"卸载 Mod 补丁失败: {ex.Message}");
-            MessageBox.Show(ex.Message, "卸载失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            AppDialog.ShowError(ex.Message, "卸载失败");
         }
         finally
         {
@@ -687,20 +762,11 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task UninstallLauncherCampaignAsync(ActiveLauncherCampaignInfo? launcherInfo)
     {
         if (launcherInfo == null || IsBusy || !IsSc2PathValid) return;
-
-        if (StarCraftLocator.IsStarCraftRunning())
-        {
-            MessageBox.Show("请先关闭《星际争霸 II》再卸载 Switcher 战役。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+        if (!EnsureGameClosed("卸载 Switcher 战役")) return;
 
         IsBusy = true;
         ProgressPercentage = 0;
-        var progress = new Progress<InstallProgress>(p =>
-        {
-            ProgressPercentage = p.Percentage;
-            StatusMessage = p.Message;
-        });
+        var progress = CreateProgressReporter();
 
         try
         {
@@ -718,7 +784,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             StatusMessage = $"卸载失败: {ex.Message}";
             AppendLog($"卸载 Switcher 战役失败: {ex.Message}");
-            MessageBox.Show(ex.Message, "卸载失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            AppDialog.ShowError(ex.Message, "卸载失败");
         }
         finally
         {
@@ -744,17 +810,15 @@ public sealed partial class MainViewModel : ObservableObject
         if (launcherInfo == null) return;
         if (!IsSc2PathValid)
         {
-            MessageBox.Show("请先设置有效的《星际争霸 II》目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppDialog.ShowWarning("请先设置有效的《星际争霸 II》目录。", "Koprulu");
             return;
         }
 
         if (!StarCraftLocator.LaunchMap(Sc2Path, launcherInfo.LauncherMapRelativePath))
         {
-            MessageBox.Show(
+            AppDialog.ShowWarning(
                 $"未找到入口地图 Maps\\{launcherInfo.LauncherMapRelativePath} 或 SC2Switcher，请尝试重新安装该 Switcher 战役。",
-                "启动失败",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+                "启动失败");
             return;
         }
 
@@ -768,7 +832,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (SelectedPackage == null || !File.Exists(SelectedPackage.SourcePath) && !Directory.Exists(SelectedPackage.SourcePath))
             return;
 
-        Process.Start(new ProcessStartInfo
+        using var _ = Process.Start(new ProcessStartInfo
         {
             FileName = "explorer.exe",
             Arguments = $"/select,\"{SelectedPackage.SourcePath}\"",
@@ -780,7 +844,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void OpenDataDirectory()
     {
         Directory.CreateDirectory(_settingsService.DataDirectory);
-        Process.Start(new ProcessStartInfo
+        using var _ = Process.Start(new ProcessStartInfo
         {
             FileName = "explorer.exe",
             Arguments = $"\"{_settingsService.DataDirectory}\"",
@@ -789,15 +853,119 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void OpenSavesDirectory()
+    {
+        var savesDir = StarCraftLocator.ResolveSavesDirectory();
+        if (string.IsNullOrEmpty(savesDir) || !Directory.Exists(savesDir))
+        {
+            AppDialog.ShowInfo(
+                "未找到《星际争霸 II》存档目录（通常位于“文档\\StarCraft II\\Accounts”）。\n请先启动过一次游戏后再试。",
+                "未找到存档目录");
+            return;
+        }
+
+        using var _ = Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            Arguments = $"\"{savesDir}\"",
+            UseShellExecute = true
+        });
+        AppendLog($"已打开游戏存档目录: {savesDir}");
+    }
+
+    [RelayCommand]
+    private void ResetUiSettings()
+    {
+        if (!AppDialog.ConfirmYesNo(
+                "将把外观主题、窗口尺寸、侧边栏宽度与战役库筛选恢复为默认状态。\n（游戏路径、战役库目录、自定义改名/备注与已装补丁等数据不会受影响）\n\n是否继续？",
+                "重置界面设置",
+                AppDialogIcon.Question,
+                yesText: "重置",
+                noText: "取消"))
+            return;
+
+        _settings.ResetUiSettings();
+        _settingsService.SaveSettings(_settings);
+
+        ThemeModeIndex = (int)AppThemeMode.Auto;
+        SearchQuery = string.Empty;
+        CampaignFilterIndex = 0;
+        FormatFilterIndex = 0;
+        UiLayoutResetRequested?.Invoke();
+
+        StatusMessage = "已恢复默认界面设置";
+        AppendLog(StatusMessage);
+    }
+
+    [RelayCommand]
+    private void OpenReleasesPage()
+    {
+        using var _ = Process.Start(new ProcessStartInfo
+        {
+            FileName = UpdateChecker.ReleasesPageUrl,
+            UseShellExecute = true
+        });
+    }
+
+    [RelayCommand]
+    private async Task CheckForUpdatesAsync()
+    {
+        if (IsCheckingUpdates) return;
+
+        IsCheckingUpdates = true;
+        UpdateStatusText = "正在检查 GitHub 最新版本...";
+        try
+        {
+            var result = await UpdateChecker.CheckLatestReleaseAsync(CurrentAppVersion, _shutdownCts.Token);
+            if (result.HasUpdate)
+            {
+                UpdateStatusText = $"发现新版本 {result.LatestTag}（当前 {AppVersionDisplay}）";
+                AppendLog($"检查更新: 发现新版本 {result.LatestTag}");
+                if (AppDialog.ConfirmYesNo(
+                        $"发现新版本 {result.LatestTag}（当前版本 {AppVersionDisplay}）。\n\n是否立即打开 GitHub Releases 下载页面？",
+                        "发现新版本",
+                        AppDialogIcon.Info,
+                        yesText: "前往下载",
+                        noText: "稍后"))
+                {
+                    using var _ = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = result.ReleaseUrl,
+                        UseShellExecute = true
+                    });
+                }
+            }
+            else
+            {
+                var latestLabel = string.IsNullOrWhiteSpace(result.LatestTag) ? AppVersionDisplay : result.LatestTag;
+                UpdateStatusText = $"已是最新版本 ({latestLabel})";
+                AppendLog($"检查更新: 当前已是最新版本 ({AppVersionDisplay})");
+                AppDialog.ShowInfo($"当前已是最新版本（{AppVersionDisplay}）。", "检查更新");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            UpdateStatusText = "已取消检查更新";
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText = $"检查更新失败: {ex.Message}";
+            AppendLog($"检查更新失败: {ex.Message}");
+            AppDialog.ShowWarning(
+                $"无法检查更新：{ex.Message}\n\n若 GitHub API 访问受限，可点击右侧按钮直接打开 Releases 页面。",
+                "检查更新失败");
+        }
+        finally
+        {
+            IsCheckingUpdates = false;
+        }
+    }
+
+    [RelayCommand]
     private async Task ArchiveUnusedModsAsync()
     {
         if (IsBusy || !IsSc2PathValid) return;
-
-        if (StarCraftLocator.IsStarCraftRunning())
-        {
-            MessageBox.Show("请先关闭《星际争霸 II》再整理 Mods 目录。", "游戏正在运行", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+        if (!EnsureGameClosed("整理 Mods 目录")) return;
 
         IsBusy = true;
         StatusMessage = "正在整理 Mods 目录...";
@@ -814,7 +982,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             StatusMessage = $"整理失败: {ex.Message}";
             AppendLog($"整理 Mods 失败: {ex.Message}");
-            MessageBox.Show(ex.Message, "整理失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            AppDialog.ShowError(ex.Message, "整理失败");
         }
         finally
         {
@@ -827,7 +995,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (!IsSc2PathValid)
         {
-            MessageBox.Show("请先设置有效的《星际争霸 II》目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppDialog.ShowWarning("请先设置有效的《星际争霸 II》目录。", "Koprulu");
             return;
         }
 
@@ -839,7 +1007,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (!StarCraftLocator.IsValidStarCraftDirectory(path))
         {
-            MessageBox.Show("所选目录中未找到 StarCraft II.exe，请重新选择。", "无效目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AppDialog.ShowWarning("所选目录中未找到 StarCraft II.exe，请重新选择。", "无效目录");
             return;
         }
 
@@ -876,37 +1044,158 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task ImportDroppedFilesAsync(string[] paths)
     {
-        var archives = paths.Where(p =>
-            (PackageScanner.IsSupportedArchive(p)
-             || p.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase)
-             || p.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
-            && File.Exists(p)).ToList();
-        if (archives.Count == 0) return;
+        if (IsBusy) return;
+
+        var classified = PackageImporter.ClassifyDroppedPaths(paths);
+        var filesToImport = new List<string>(classified.PackageFiles);
+        var dirsToImport = new List<string>(classified.PackageDirectories);
+        bool libraryPathsAdded = false;
+
+        if (classified.GeneralDirectories.Count > 0)
+        {
+            var folderPreview = classified.GeneralDirectories.Count == 1
+                ? $"文件夹「{Path.GetFileName(classified.GeneralDirectories[0])}」"
+                : $"{classified.GeneralDirectories.Count} 个文件夹（如「{Path.GetFileName(classified.GeneralDirectories[0])}」）";
+
+            var choice = AppDialog.AskYesNoCancel(
+                $"检测到{folderPreview}不是单个战役包目录：\n\n" +
+                "• 复制进主库：扫描其中的战役包并复制到主战役库（推荐，不依赖原目录）\n" +
+                "• 添加扫描目录：直接将该目录添加到战役库扫描列表\n" +
+                "• 跳过：忽略这些文件夹",
+                "导入文件夹确认",
+                AppDialogIcon.Question,
+                yesText: "复制进主库",
+                noText: "添加扫描目录",
+                cancelText: "跳过");
+
+            if (choice == MessageBoxResult.Yes)
+            {
+                foreach (var dir in classified.GeneralDirectories)
+                {
+                    var (foundFiles, foundDirs) = PackageImporter.CollectImportableItemsFromDirectory(dir, _shutdownCts.Token);
+                    filesToImport.AddRange(foundFiles);
+                    dirsToImport.AddRange(foundDirs);
+                }
+            }
+            else if (choice == MessageBoxResult.No)
+            {
+                foreach (var dir in classified.GeneralDirectories)
+                {
+                    if (!LibraryPaths.Any(p => p.Equals(dir, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        LibraryPaths.Add(dir);
+                        libraryPathsAdded = true;
+                        AppendLog($"已添加战役库目录: {dir}");
+                    }
+                }
+                if (libraryPathsAdded)
+                {
+                    _settings.LibraryPaths = [.. LibraryPaths];
+                    _settingsService.SaveSettings(_settings);
+                }
+            }
+        }
+
+        if (filesToImport.Count == 0 && dirsToImport.Count == 0)
+        {
+            if (libraryPathsAdded)
+            {
+                await ScanLibraryAsync();
+            }
+            else if (classified.IgnoredCount > 0)
+            {
+                StatusMessage = "未检测到可导入的战役包、Mod 或地图文件";
+            }
+            return;
+        }
 
         var targetLib = LibraryPaths.FirstOrDefault();
         if (string.IsNullOrEmpty(targetLib) || !Directory.Exists(targetLib))
         {
-            MessageBox.Show("请先在“设置”中添加至少一个战役库目录。", "Koprulu", MessageBoxButton.OK, MessageBoxImage.Information);
+            AppDialog.ShowInfo("请先在“设置”中添加至少一个战役库目录。", "Koprulu");
+            if (libraryPathsAdded)
+            {
+                await ScanLibraryAsync();
+            }
             return;
         }
 
-        foreach (var archive in archives)
+        IsBusy = true;
+        ProgressPercentage = 0;
+        var progress = CreateProgressReporter();
+        try
         {
-            var dest = Path.Combine(targetLib, Path.GetFileName(archive));
-            if (!archive.Equals(dest, StringComparison.OrdinalIgnoreCase))
+            var summary = await _importer.ImportAsync(
+                filesToImport,
+                dirsToImport,
+                targetLib,
+                progress,
+                _shutdownCts.Token);
+
+            if (summary.ImportedItemCount > 0)
             {
-                File.Copy(archive, dest, overwrite: true);
-                AppendLog($"已导入压缩包到战役库: {Path.GetFileName(archive)}");
+                var mb = summary.TotalBytesCopied / (1024.0 * 1024.0);
+                var msg = $"已导入 {summary.ImportedItemCount} 个战役包/组件到主战役库（{mb:F1} MB）";
+                if (summary.SkippedSameLocationCount > 0)
+                    msg += $"，已跳过 {summary.SkippedSameLocationCount} 个已在库中的项目";
+                AppendLog(msg);
             }
+            else if (summary.SkippedSameLocationCount > 0)
+            {
+                StatusMessage = "所选项目已在当前战役库中，无需重复导入";
+                AppendLog(StatusMessage);
+            }
+            else
+            {
+                StatusMessage = "文件夹中未发现可导入的战役包或 Mod";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "导入已取消";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"导入失败: {ex.Message}";
+            AppendLog($"导入失败: {ex.Message}");
+            AppDialog.ShowError(ex.Message, "导入失败");
+        }
+        finally
+        {
+            IsBusy = false;
         }
 
         await ScanLibraryAsync();
     }
 
+    private Progress<InstallProgress> CreateProgressReporter() => new(p =>
+    {
+        ProgressPercentage = p.Percentage;
+        StatusMessage = p.Message;
+    });
+
+    private bool EnsureGameClosed(string actionDescription)
+    {
+        if (!StarCraftLocator.IsStarCraftRunning())
+            return true;
+
+        AppDialog.ShowWarning($"请先关闭《星际争霸 II》再{actionDescription}。", "游戏正在运行");
+        return false;
+    }
+
+    private const int MaxUiLogEntries = 500;
+
     private void AppendLog(string message)
     {
         AppLogger.WriteLine(_settingsService.LogsDirectory, message);
         var line = $"[{DateTime.Now:HH:mm:ss}] {message}";
-        Application.Current?.Dispatcher.Invoke(() => Logs.Insert(0, line));
+        Application.Current?.Dispatcher.Invoke(() =>
+        {
+            Logs.Insert(0, line);
+            while (Logs.Count > MaxUiLogEntries)
+            {
+                Logs.RemoveAt(Logs.Count - 1);
+            }
+        });
     }
 }

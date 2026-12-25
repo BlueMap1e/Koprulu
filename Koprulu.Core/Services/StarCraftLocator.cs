@@ -87,10 +87,83 @@ public static class StarCraftLocator
         return found;
     }
 
+    public static string? ResolveSavesDirectory(string? documentsRoot = null)
+    {
+        var docs = string.IsNullOrWhiteSpace(documentsRoot)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+            : documentsRoot;
+        if (string.IsNullOrWhiteSpace(docs))
+            return null;
+
+        var sc2Docs = Path.Combine(docs, "StarCraft II");
+        var accountsDir = Path.Combine(sc2Docs, "Accounts");
+        if (Directory.Exists(accountsDir))
+        {
+            try
+            {
+                var saveCandidates = new List<string>();
+                foreach (var accountDir in Directory.EnumerateDirectories(accountsDir))
+                {
+                    var directSaves = Path.Combine(accountDir, "Saves");
+                    if (Directory.Exists(directSaves))
+                        saveCandidates.Add(directSaves);
+
+                    foreach (var toonDir in Directory.EnumerateDirectories(accountDir))
+                    {
+                        var toonSaves = Path.Combine(toonDir, "Saves");
+                        if (Directory.Exists(toonSaves))
+                            saveCandidates.Add(toonSaves);
+                    }
+                }
+
+                if (saveCandidates.Count == 1)
+                    return saveCandidates[0];
+
+                if (saveCandidates.Count > 1)
+                {
+                    var best = saveCandidates
+                        .Select(dir => new
+                        {
+                            Dir = dir,
+                            LatestSaveUtc = Directory.EnumerateFiles(dir, "*.SC2Save", SearchOption.AllDirectories)
+                                .Select(f => File.GetLastWriteTimeUtc(f))
+                                .DefaultIfEmpty(DateTime.MinValue)
+                                .Max(),
+                            DirMtimeUtc = Directory.GetLastWriteTimeUtc(dir)
+                        })
+                        .OrderByDescending(x => x.LatestSaveUtc)
+                        .ThenByDescending(x => x.DirMtimeUtc)
+                        .First();
+
+                    return best.Dir;
+                }
+            }
+            catch
+            {
+                // Fall back to Accounts root
+            }
+
+            return accountsDir;
+        }
+
+        return Directory.Exists(sc2Docs) ? sc2Docs : null;
+    }
+
     public static bool IsStarCraftRunning()
     {
-        string[] processNames = ["SC2_x64", "SC2", "StarCraft II"];
-        return processNames.Any(name => Process.GetProcessesByName(name).Length > 0);
+        string[] processNames = ["SC2_x64", "SC2", "StarCraft II", "SC2Switcher_x64", "SC2Switcher"];
+        foreach (var name in processNames)
+        {
+            var processes = Process.GetProcessesByName(name);
+            bool any = processes.Length > 0;
+            foreach (var proc in processes)
+            {
+                proc.Dispose();
+            }
+            if (any)
+                return true;
+        }
+        return false;
     }
 
     public static bool LaunchGame(string sc2RootPath)
@@ -99,7 +172,7 @@ public static class StarCraftLocator
         if (!File.Exists(exe))
             return false;
 
-        Process.Start(new ProcessStartInfo
+        using var _ = Process.Start(new ProcessStartInfo
         {
             FileName = exe,
             WorkingDirectory = sc2RootPath,
@@ -144,7 +217,7 @@ public static class StarCraftLocator
             UseShellExecute = false
         };
         psi.ArgumentList.Add(mapPath);
-        Process.Start(psi);
+        using var _ = Process.Start(psi);
         return true;
     }
 }

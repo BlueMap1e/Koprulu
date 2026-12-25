@@ -976,6 +976,379 @@ public sealed class KopruluTests : IDisposable
         Assert.Contains("PatchMod.SC2Mod", state[CampaignType.WoL].InstalledMods);
     }
 
+    [Fact]
+    public void SettingsService_BacksUpCorruptedSettingsBeforeFallingBack()
+    {
+        var configDir = Path.Combine(_tempRoot, "ConfigBackupTest");
+        Directory.CreateDirectory(configDir);
+        var settingsPath = Path.Combine(configDir, "settings.json");
+        File.WriteAllText(settingsPath, "{ invalid json");
+
+        var service = new SettingsService(configDir);
+        var loaded = service.LoadSettings();
+
+        Assert.NotNull(loaded);
+        var backups = Directory.GetFiles(configDir, "settings.json.corrupted_*.bak");
+        Assert.Single(backups);
+        Assert.Equal("{ invalid json", File.ReadAllText(backups[0]));
+    }
+
+    [Fact]
+    public void ActiveLauncherCampaignInfo_RaisesPropertyChangedOnEntryMapUpdate()
+    {
+        var info = new ActiveLauncherCampaignInfo { LauncherMapRelativePath = @"mod\a.SC2Map" };
+        var changedProps = new List<string?>();
+        info.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName);
+
+        info.LauncherMapRelativePath = @"mod\a.SC2Map";
+        Assert.Empty(changedProps);
+
+        info.LauncherMapRelativePath = @"mod\b.SC2Map";
+        Assert.Single(changedProps, nameof(ActiveLauncherCampaignInfo.LauncherMapRelativePath));
+    }
+
+    [Fact]
+    public async Task Scanner_PersistsArchiveCacheInvalidatesOnChangeAndAppliesOverrides()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibCache");
+        var cachePath = Path.Combine(_tempRoot, "cache", "scan_cache.json");
+        Directory.CreateDirectory(libDir);
+
+        var zipA = CreateZipIn(libDir, "PackA.zip", new Dictionary<string, string>
+        {
+            ["metadata.txt"] = "title=Original A\ncampaign=WoL\nversion=1.0\n",
+            ["thanson01.SC2Map"] = "map-a"
+        });
+        var zipB = CreateZipIn(libDir, "PackB.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/swarm/zchar01.SC2Map"] = "map-b",
+            ["Mods/ModB.SC2Mod"] = "mod-b"
+        });
+
+        // 1. Cold scan writes cache
+        var scanner1 = new PackageScanner(cachePath);
+        var first = await scanner1.ScanAsync([libDir]);
+        Assert.Equal(2, first.Count);
+        Assert.NotNull(scanner1.LastScanSummary);
+        Assert.Equal(0, scanner1.LastScanSummary!.CacheHits);
+        Assert.Equal(2, scanner1.LastScanSummary.CacheMisses);
+        Assert.True(File.Exists(cachePath));
+
+        // 2. Second scan (new scanner instance) hits disk cache while respecting updated overrides
+        var overrides = new Dictionary<string, PackageOverride>(StringComparer.OrdinalIgnoreCase)
+        {
+            [zipA] = new PackageOverride { Title = "Custom Overridden A", Campaign = CampaignType.HotS }
+        };
+        var scanner2 = new PackageScanner(cachePath);
+        var second = await scanner2.ScanAsync([libDir], overrides);
+        Assert.Equal(2, second.Count);
+        Assert.Equal(2, scanner2.LastScanSummary!.CacheHits);
+        Assert.Equal(0, scanner2.LastScanSummary.CacheMisses);
+
+        var overriddenPkg = second.Single(p => p.SourcePath == zipA);
+        Assert.Equal("Custom Overridden A", overriddenPkg.Title);
+        Assert.Equal(CampaignType.HotS, overriddenPkg.Campaign);
+
+        // 3. Modifying PackB invalidates only PackB in cache
+        CreateZipIn(libDir, "PackB.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/void/paiur01.SC2Map"] = "map-b-updated",
+            ["Maps/campaign/void/paiur02.SC2Map"] = "map-b-updated-2",
+            ["Mods/ModB2.SC2Mod"] = "mod-b2"
+        });
+        File.SetLastWriteTimeUtc(zipB, DateTime.UtcNow.AddSeconds(5));
+
+        var scanner3 = new PackageScanner(cachePath);
+        var third = await scanner3.ScanAsync([libDir]);
+        Assert.Equal(1, scanner3.LastScanSummary!.CacheHits);
+        Assert.Equal(1, scanner3.LastScanSummary.CacheMisses);
+
+        var updatedB = third.Single(p => p.SourcePath == zipB);
+        Assert.Equal(CampaignType.LotV, updatedB.Campaign);
+        Assert.Equal(2, updatedB.MapCount);
+        Assert.Contains("ModB2.SC2Mod", updatedB.ModDependencies);
+
+        // 4. Deleting PackA prunes it cleanly on next scan
+        File.Delete(zipA);
+        var scanner4 = new PackageScanner(cachePath);
+        var fourth = await scanner4.ScanAsync([libDir]);
+        Assert.Single(fourth);
+        Assert.Equal(1, scanner4.LastScanSummary!.CacheHits);
+        Assert.Equal(0, scanner4.LastScanSummary.CacheMisses);
+    }
+
+    [Fact]
+    public async Task Scanner_HandlesConcurrentArchiveScansCorrectly()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibParallel");
+        var cachePath = Path.Combine(_tempRoot, "cache", "parallel_cache.json");
+        Directory.CreateDirectory(libDir);
+
+        for (int i = 1; i <= 6; i++)
+        {
+            CreateZipIn(libDir, $"Parallel_{i}.zip", new Dictionary<string, string>
+            {
+                ["metadata.txt"] = $"title=Parallel {i}\ncampaign=WoL\nversion=1.{i}\n",
+                [$"thanson0{i}.SC2Map"] = $"map-{i}",
+                [$"Mod{i}.SC2Mod"] = $"mod-{i}"
+            });
+        }
+
+        var scanner = new PackageScanner(cachePath);
+        var pkgs = await scanner.ScanAsync([libDir]);
+
+        Assert.Equal(6, pkgs.Count);
+        Assert.Equal(6, scanner.LastScanSummary!.CacheMisses);
+        Assert.Equal(0, scanner.LastScanSummary.CacheHits);
+
+        var scannerCached = new PackageScanner(cachePath);
+        var pkgsCached = await scannerCached.ScanAsync([libDir]);
+        Assert.Equal(6, pkgsCached.Count);
+        Assert.Equal(6, scannerCached.LastScanSummary!.CacheHits);
+        Assert.Equal(0, scannerCached.LastScanSummary.CacheMisses);
+    }
+
+    [Fact]
+    public void SettingsService_ResolvesAndPersistsThemeModeWithLegacyMigration()
+    {
+        var configDir = Path.Combine(_tempRoot, "ThemeMigrationTest");
+        Directory.CreateDirectory(configDir);
+
+        // 1. Fresh settings default to Auto
+        var fresh = new AppSettings();
+        Assert.Equal(AppThemeMode.Auto, fresh.ResolveThemeMode());
+
+        // 2. Legacy settings with DarkTheme = false migrate to Light
+        var settingsPath = Path.Combine(configDir, "settings.json");
+        File.WriteAllText(settingsPath, """{"DarkTheme": false}""");
+        var service = new SettingsService(configDir);
+        var loadedLegacyLight = service.LoadSettings();
+        Assert.Equal(AppThemeMode.Light, loadedLegacyLight.ResolveThemeMode());
+
+        // 3. Explicit ThemeMode round-trips cleanly
+        loadedLegacyLight.ThemeMode = AppThemeMode.Dark;
+        service.SaveSettings(loadedLegacyLight);
+        var reloaded = service.LoadSettings();
+        Assert.Equal(AppThemeMode.Dark, reloaded.ResolveThemeMode());
+    }
+
+    [Fact]
+    public void AppLogger_WritesDedicatedCrashLogAndDailySummary()
+    {
+        var logsDir = Path.Combine(_tempRoot, "CrashLogs");
+        var ex = new InvalidOperationException("boom-test");
+
+        var crashPath = AppLogger.WriteCrashLog(logsDir, "TestSource", ex);
+
+        Assert.NotNull(crashPath);
+        Assert.True(File.Exists(crashPath));
+        var crashText = File.ReadAllText(crashPath!);
+        Assert.Contains("TestSource", crashText);
+        Assert.Contains("InvalidOperationException", crashText);
+        Assert.Contains("boom-test", crashText);
+
+        var dailyLog = Path.Combine(logsDir, $"koprulu-{DateTime.Now:yyyyMMdd}.log");
+        Assert.True(File.Exists(dailyLog));
+        Assert.Contains("[CRASH:TestSource]", File.ReadAllText(dailyLog));
+    }
+
+    [Fact]
+    public void UpdateChecker_ParsesTagsAndDetectsNewerVersionsAccurately()
+    {
+        var current = new Version(1, 2, 1, 0);
+
+        var newerJson = """
+            {
+              "tag_name": "v1.3.0",
+              "name": "Release v1.3.0",
+              "html_url": "https://github.com/BlueMap1e/Koprulu/releases/tag/v1.3.0"
+            }
+            """;
+        var newer = UpdateChecker.ParseReleaseJson(newerJson, current);
+        Assert.True(newer.HasUpdate);
+        Assert.Equal("v1.3.0", newer.LatestTag);
+        Assert.Equal(new Version(1, 3, 0, 0), newer.LatestVersion);
+
+        var sameJson = """{"tag_name": "v1.2.1", "html_url": "https://example.com"}""";
+        var same = UpdateChecker.ParseReleaseJson(sameJson, current);
+        Assert.False(same.HasUpdate);
+
+        var prereleaseSameJson = """{"tag_name": "v1.2.1-beta.1", "html_url": "https://example.com"}""";
+        var preSame = UpdateChecker.ParseReleaseJson(prereleaseSameJson, current);
+        Assert.False(preSame.HasUpdate);
+    }
+
+    [Fact]
+    public void StarCraftLocator_ResolvesSingleAndMultiAccountSavesDirectories()
+    {
+        var docs = Path.Combine(_tempRoot, "Docs");
+        var accounts = Path.Combine(docs, "StarCraft II", "Accounts");
+        var acc1Saves = Path.Combine(accounts, "123456", "1-S2-1-100", "Saves");
+        Directory.CreateDirectory(acc1Saves);
+
+        // Single Saves folder across toon handles -> directly returns it
+        Assert.Equal(acc1Saves, StarCraftLocator.ResolveSavesDirectory(docs));
+
+        // Multiple accounts/regions -> picks the Saves folder with the newest .SC2Save
+        var acc2Saves = Path.Combine(accounts, "789012", "3-S2-1-200", "Saves");
+        var acc2Campaign = Path.Combine(acc2Saves, "Campaign");
+        Directory.CreateDirectory(acc2Campaign);
+
+        var oldSave = Path.Combine(acc1Saves, "old.SC2Save");
+        var newSave = Path.Combine(acc2Campaign, "latest.SC2Save");
+        File.WriteAllText(oldSave, "old");
+        File.WriteAllText(newSave, "new");
+        File.SetLastWriteTimeUtc(oldSave, DateTime.UtcNow.AddDays(-5));
+        File.SetLastWriteTimeUtc(newSave, DateTime.UtcNow);
+
+        Assert.Equal(acc2Saves, StarCraftLocator.ResolveSavesDirectory(docs));
+    }
+
+    [Fact]
+    public void SettingsService_PersistsWindowLayoutState()
+    {
+        var configDir = Path.Combine(_tempRoot, "WindowLayoutConfig");
+        var service = new SettingsService(configDir);
+        var settings = new AppSettings
+        {
+            WindowWidth = 1280,
+            WindowHeight = 820,
+            IsWindowMaximized = true,
+            SidebarWidth = 260
+        };
+
+        service.SaveSettings(settings);
+        var loaded = service.LoadSettings();
+
+        Assert.Equal(1280, loaded.WindowWidth);
+        Assert.Equal(820, loaded.WindowHeight);
+        Assert.True(loaded.IsWindowMaximized);
+        Assert.Equal(260, loaded.SidebarWidth);
+    }
+
+    [Fact]
+    public async Task PackageImporter_ClassifiesMixedDropsAndImportsSequentiallyWithProgress()
+    {
+        var staging = Path.Combine(_tempRoot, "DropStaging");
+        var libDir = Path.Combine(_tempRoot, "TargetLibrary");
+        Directory.CreateDirectory(staging);
+        Directory.CreateDirectory(libDir);
+
+        // 1. Standalone archive
+        var zipFile = CreateZipIn(staging, "DropCampaign.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "wol-map"
+        });
+
+        // 2. Unpacked campaign directory
+        var unpackedDir = Path.Combine(staging, "UnpackedHotS");
+        Directory.CreateDirectory(unpackedDir);
+        await File.WriteAllTextAsync(Path.Combine(unpackedDir, "metadata.txt"), "title=Unpacked HotS\ncampaign=HotS\n");
+        await File.WriteAllTextAsync(Path.Combine(unpackedDir, "zchar01.SC2Map"), "hots-map");
+
+        // 3. Component .SC2Mod directory
+        var modDir = Path.Combine(staging, "DropMod.SC2Mod");
+        Directory.CreateDirectory(modDir);
+        await File.WriteAllTextAsync(Path.Combine(modDir, "Base.SC2Data"), "mod-xml");
+
+        // 4. General collection folder containing another archive + unpacked folder + ignored txt
+        var collectionDir = Path.Combine(staging, "CollectionFolder");
+        var nestedPkgDir = Path.Combine(collectionDir, "NestedWoL");
+        Directory.CreateDirectory(nestedPkgDir);
+        await File.WriteAllTextAsync(Path.Combine(nestedPkgDir, "metadata.txt"), "title=Nested WoL\ncampaign=WoL\n");
+        await File.WriteAllTextAsync(Path.Combine(nestedPkgDir, "thanson01.SC2Map"), "nested-map");
+        var collectionZip = CreateZipIn(collectionDir, "CollectionPack.zip", new Dictionary<string, string>
+        {
+            ["Maps/campaign/nova/nova01.SC2Map"] = "nco-map"
+        });
+        var ignoredTxt = Path.Combine(staging, "notes.txt");
+        await File.WriteAllTextAsync(ignoredTxt, "ignore-me");
+
+        // Classify mixed drop
+        var classified = PackageImporter.ClassifyDroppedPaths(
+            [zipFile, unpackedDir, modDir, collectionDir, ignoredTxt]);
+
+        Assert.Single(classified.PackageFiles, Path.GetFullPath(zipFile));
+        Assert.Equal(2, classified.PackageDirectories.Count);
+        Assert.Contains(Path.GetFullPath(unpackedDir), classified.PackageDirectories);
+        Assert.Contains(Path.GetFullPath(modDir), classified.PackageDirectories);
+        Assert.Single(classified.GeneralDirectories, Path.GetFullPath(collectionDir));
+        Assert.Equal(1, classified.IgnoredCount);
+
+        // Extract importable items from collection folder
+        var (colFiles, colDirs) = PackageImporter.CollectImportableItemsFromDirectory(collectionDir);
+        Assert.Single(colFiles, Path.GetFullPath(collectionZip));
+        Assert.Single(colDirs, Path.GetFullPath(nestedPkgDir));
+
+        // Import combined items sequentially with progress
+        var importer = new PackageImporter();
+        var reportedPercentages = new List<double>();
+        var progress = new Progress<InstallProgress>(p => reportedPercentages.Add(p.Percentage));
+
+        var allFiles = classified.PackageFiles.Concat(colFiles).ToList();
+        var allDirs = classified.PackageDirectories.Concat(colDirs).ToList();
+        var summary = await importer.ImportAsync(allFiles, allDirs, libDir, progress);
+
+        Assert.Equal(5, summary.ImportedItemCount);
+        Assert.Equal(0, summary.SkippedSameLocationCount);
+        Assert.True(File.Exists(Path.Combine(libDir, "DropCampaign.zip")));
+        Assert.True(File.Exists(Path.Combine(libDir, "CollectionPack.zip")));
+        Assert.True(File.Exists(Path.Combine(libDir, @"UnpackedHotS\metadata.txt")));
+        Assert.True(File.Exists(Path.Combine(libDir, @"DropMod.SC2Mod\Base.SC2Data")));
+        Assert.True(File.Exists(Path.Combine(libDir, @"NestedWoL\metadata.txt")));
+        Assert.Empty(Directory.EnumerateFiles(libDir, "*.koprulu_import.tmp", SearchOption.AllDirectories));
+
+        // Re-importing items already inside target library skips self-copy safely
+        var selfSummary = await importer.ImportAsync(
+            [Path.Combine(libDir, "DropCampaign.zip")],
+            [Path.Combine(libDir, "UnpackedHotS"), libDir],
+            libDir);
+        Assert.Equal(0, selfSummary.ImportedItemCount);
+        Assert.Equal(3, selfSummary.SkippedSameLocationCount);
+    }
+
+    [Fact]
+    public void AppSettings_ResetUiSettingsClearsOnlyUiAndPreservesUserData()
+    {
+        var configDir = Path.Combine(_tempRoot, "ResetUiConfig");
+        var service = new SettingsService(configDir);
+
+        var settings = new AppSettings
+        {
+            StarCraft2Path = @"D:\Games\StarCraft II",
+            LibraryPaths = [@"D:\Campaigns"],
+            ThemeMode = AppThemeMode.Dark,
+            DarkTheme = true,
+            WindowWidth = 1400,
+            WindowHeight = 900,
+            IsWindowMaximized = true,
+            SidebarWidth = 300,
+            LastWorkspaceNavIndex = 1
+        };
+        settings.Overrides["pack-1"] = new PackageOverride { Title = "Custom Name" };
+        settings.InstalledExtraMods.Add(new ActiveExtraModInfo { Id = "mod-1", Title = "Skin" });
+        settings.InstalledLauncherCampaigns.Add(new ActiveLauncherCampaignInfo { Id = "launcher-1", Title = "UEDFL" });
+
+        settings.ResetUiSettings();
+        service.SaveSettings(settings);
+        var reloaded = service.LoadSettings();
+
+        // UI settings reset
+        Assert.Equal(AppThemeMode.Auto, reloaded.ResolveThemeMode());
+        Assert.Null(reloaded.WindowWidth);
+        Assert.Null(reloaded.WindowHeight);
+        Assert.False(reloaded.IsWindowMaximized);
+        Assert.Null(reloaded.SidebarWidth);
+        Assert.Equal(0, reloaded.LastWorkspaceNavIndex);
+
+        // Business data preserved
+        Assert.Equal(@"D:\Games\StarCraft II", reloaded.StarCraft2Path);
+        Assert.Single(reloaded.LibraryPaths, @"D:\Campaigns");
+        Assert.Equal("Custom Name", reloaded.Overrides["pack-1"].Title);
+        Assert.Single(reloaded.InstalledExtraMods);
+        Assert.Single(reloaded.InstalledLauncherCampaigns);
+    }
+
     private static string CreateZipIn(string dir, string fileName, Dictionary<string, string> files)
     {
         var path = Path.Combine(dir, fileName);

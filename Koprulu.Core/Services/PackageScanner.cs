@@ -1,35 +1,195 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Koprulu.Core.Models;
 
 namespace Koprulu.Core.Services;
 
+public sealed record ScanSummary(int TotalPackages, int CacheHits, int CacheMisses, long ElapsedMs);
+
 public sealed partial class PackageScanner
 {
+    private const int CacheSchemaVersion = 1;
+    private static readonly JsonSerializerOptions CacheJsonOptions = new()
+    {
+        WriteIndented = false,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly string? _cacheFilePath;
+    private readonly Lock _cacheLock = new();
+    private Dictionary<string, CachedArchiveRecord> _archiveCache = new(StringComparer.OrdinalIgnoreCase);
+    private bool _cacheLoaded;
+
+    public ScanSummary? LastScanSummary { get; private set; }
+
+    public PackageScanner(string? cacheFilePath = null)
+    {
+        _cacheFilePath = cacheFilePath;
+    }
     public static readonly string[] SupportedArchiveExtensions = [".zip", ".7z", ".rar"];
 
     public static bool IsSupportedArchive(string path) =>
         SupportedArchiveExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
+    public static bool IsSupportedPackageFile(string path) =>
+        IsSupportedArchive(path)
+        || path.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase);
+
     [GeneratedRegex(@"\s*[\(（](?:非CCM|CCM)[\)）]\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex SuffixTagRegex();
+
+    [GeneratedRegex(@"(^|/)Maps/campaign/[^/]+\.SC2Map$", RegexOptions.IgnoreCase)]
+    private static partial Regex RootCampaignMapRegex();
+
+    [GeneratedRegex(@"^(?:launcher)?[kp]co\d*$", RegexOptions.IgnoreCase)]
+    private static partial Regex LauncherCovertOpsMapRegex();
+
+    [GeneratedRegex(@"\bwol\b", RegexOptions.IgnoreCase)]
+    private static partial Regex WolWordRegex();
+
+    [GeneratedRegex(@"\bhots\b", RegexOptions.IgnoreCase)]
+    private static partial Regex HotsWordRegex();
+
+    [GeneratedRegex(@"\blotv\b", RegexOptions.IgnoreCase)]
+    private static partial Regex LotvWordRegex();
+
+    [GeneratedRegex(@"\bnco\b", RegexOptions.IgnoreCase)]
+    private static partial Regex NcoWordRegex();
 
     public async Task<List<CampaignPackage>> ScanAsync(
         IEnumerable<string> libraryPaths,
         IReadOnlyDictionary<string, PackageOverride>? overrides = null,
         CancellationToken ct = default)
     {
+        var roots = libraryPaths.ToList();
         return await Task.Run(() =>
         {
-            var results = new List<CampaignPackage>();
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sw = Stopwatch.StartNew();
+            EnsureCacheLoaded();
 
-            foreach (var root in libraryPaths)
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var directoryTargets = new List<string>();
+            var standaloneModTargets = new List<string>();
+            var standaloneMapTargets = new List<string>();
+            var archiveTargets = new List<string>();
+
+            foreach (var root in roots)
             {
                 if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
                     continue;
 
-                ScanDirectoryNode(root, isRoot: true, seenPaths, results, overrides, ct);
+                CollectScanTargets(
+                    root,
+                    isRoot: true,
+                    seenPaths,
+                    directoryTargets,
+                    standaloneModTargets,
+                    standaloneMapTargets,
+                    archiveTargets,
+                    ct);
+            }
+
+            var results = new List<CampaignPackage>();
+            foreach (var dirPath in directoryTargets)
+            {
+                ct.ThrowIfCancellationRequested();
+                var pkg = InspectDirectory(dirPath);
+                if (pkg != null) results.Add(pkg);
+            }
+
+            foreach (var modPath in standaloneModTargets)
+            {
+                ct.ThrowIfCancellationRequested();
+                results.Add(InspectStandaloneModFile(modPath));
+            }
+
+            foreach (var mapPath in standaloneMapTargets)
+            {
+                ct.ThrowIfCancellationRequested();
+                results.Add(InspectStandaloneMapFile(mapPath));
+            }
+
+            var cacheMisses = new List<(string Path, long SizeBytes, long LastWriteUtcTicks)>();
+            int cacheHits = 0;
+
+            lock (_cacheLock)
+            {
+                foreach (var archivePath in archiveTargets)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var fi = new FileInfo(archivePath);
+                    if (!fi.Exists) continue;
+
+                    long size = fi.Length;
+                    long mtimeTicks = fi.LastWriteTimeUtc.Ticks;
+
+                    if (_archiveCache.TryGetValue(archivePath, out var cached) &&
+                        cached.SizeBytes == size &&
+                        cached.LastWriteTimeUtcTicks == mtimeTicks)
+                    {
+                        results.Add(cached.ToPackage());
+                        cacheHits++;
+                    }
+                    else
+                    {
+                        cacheMisses.Add((archivePath, size, mtimeTicks));
+                    }
+                }
+            }
+
+            bool cacheDirty = false;
+            if (cacheMisses.Count > 0)
+            {
+                var inspectedBag = new ConcurrentBag<(string Path, long SizeBytes, long LastWriteUtcTicks, CampaignPackage? Package)>();
+                int maxParallelism = Math.Clamp(Environment.ProcessorCount, 2, 4);
+
+                Parallel.ForEach(
+                    cacheMisses,
+                    new ParallelOptions { MaxDegreeOfParallelism = maxParallelism, CancellationToken = ct },
+                    item =>
+                    {
+                        var pkg = InspectArchive(item.Path, ct);
+                        inspectedBag.Add((item.Path, item.SizeBytes, item.LastWriteUtcTicks, pkg));
+                    });
+
+                lock (_cacheLock)
+                {
+                    foreach (var item in inspectedBag)
+                    {
+                        if (item.Package != null)
+                        {
+                            results.Add(item.Package);
+                            _archiveCache[item.Path] = CachedArchiveRecord.FromPackage(item.Package, item.LastWriteUtcTicks);
+                            cacheDirty = true;
+                        }
+                    }
+                }
+            }
+
+            // Prune deleted archive files from cache and persist only if modified
+            lock (_cacheLock)
+            {
+                var deletedKeys = _archiveCache.Keys.Where(p => !File.Exists(p)).ToList();
+                if (deletedKeys.Count > 0)
+                {
+                    foreach (var key in deletedKeys)
+                        _archiveCache.Remove(key);
+                    cacheDirty = true;
+                }
+
+                if (cacheDirty)
+                {
+                    SaveCacheLocked();
+                }
+            }
+
+            foreach (var pkg in results)
+            {
+                ApplyOverride(pkg, overrides);
             }
 
             // Deduplicate: keep all distinct archives, and only drop unpacked folders that match
@@ -52,16 +212,20 @@ public sealed partial class PackageScanner
                 .ThenBy(p => p.Version, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
 
+            sw.Stop();
+            LastScanSummary = new ScanSummary(deduped.Count, cacheHits, cacheMisses.Count, sw.ElapsedMilliseconds);
             return deduped;
         }, ct);
     }
 
-    private static void ScanDirectoryNode(
+    private static void CollectScanTargets(
         string directoryPath,
         bool isRoot,
         HashSet<string> seenPaths,
-        List<CampaignPackage> results,
-        IReadOnlyDictionary<string, PackageOverride>? overrides,
+        List<string> directoryTargets,
+        List<string> standaloneModTargets,
+        List<string> standaloneMapTargets,
+        List<string> archiveTargets,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -70,53 +234,69 @@ public sealed partial class PackageScanner
         {
             if (seenPaths.Add(directoryPath))
             {
-                var pkg = InspectDirectory(directoryPath);
-                if (pkg != null)
-                {
-                    ApplyOverride(pkg, overrides);
-                    results.Add(pkg);
-                }
+                directoryTargets.Add(directoryPath);
             }
             return;
         }
 
         // 1. Direct files in this folder: archives, standalone .SC2Mod, standalone .SC2Map
-        foreach (var filePath in Directory.EnumerateFiles(directoryPath, "*", SearchOption.TopDirectoryOnly))
+        IEnumerable<string> files;
+        try
+        {
+            files = Directory.EnumerateFiles(directoryPath, "*", SearchOption.TopDirectoryOnly);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return;
+        }
+
+        foreach (var filePath in files)
         {
             ct.ThrowIfCancellationRequested();
 
-            CampaignPackage? pkg = null;
             if (IsSupportedArchive(filePath))
             {
-                if (!seenPaths.Add(filePath)) continue;
-                pkg = InspectArchive(filePath);
+                if (seenPaths.Add(filePath))
+                    archiveTargets.Add(filePath);
             }
             else if (filePath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
             {
-                if (!seenPaths.Add(filePath)) continue;
-                pkg = InspectStandaloneModFile(filePath);
+                if (seenPaths.Add(filePath))
+                    standaloneModTargets.Add(filePath);
             }
             else if (filePath.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
             {
-                if (!seenPaths.Add(filePath)) continue;
-                pkg = InspectStandaloneMapFile(filePath);
-            }
-
-            if (pkg != null)
-            {
-                ApplyOverride(pkg, overrides);
-                results.Add(pkg);
+                if (seenPaths.Add(filePath))
+                    standaloneMapTargets.Add(filePath);
             }
         }
 
         // 2. Child directories: either unpacked/component packages or nested grouping folders
-        foreach (var subDir in Directory.EnumerateDirectories(directoryPath, "*", SearchOption.TopDirectoryOnly))
+        IEnumerable<string> subDirs;
+        try
         {
-            ScanDirectoryNode(subDir, isRoot: false, seenPaths, results, overrides, ct);
+            subDirs = Directory.EnumerateDirectories(directoryPath, "*", SearchOption.TopDirectoryOnly);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return;
+        }
+
+        foreach (var subDir in subDirs)
+        {
+            CollectScanTargets(
+                subDir,
+                isRoot: false,
+                seenPaths,
+                directoryTargets,
+                standaloneModTargets,
+                standaloneMapTargets,
+                archiveTargets,
+                ct);
         }
     }
 
-    private static bool IsUnpackedPackageDirectory(string dirPath)
+    public static bool IsUnpackedPackageDirectory(string dirPath)
     {
         if (dirPath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase) ||
             dirPath.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase))
@@ -145,12 +325,11 @@ public sealed partial class PackageScanner
         return false;
     }
 
-    public static CampaignPackage? InspectZip(string zipPath) => InspectArchive(zipPath);
-
-    public static CampaignPackage? InspectArchive(string archivePath)
+    public static CampaignPackage? InspectArchive(string archivePath, CancellationToken ct = default)
     {
         try
         {
+            ct.ThrowIfCancellationRequested();
             var fileInfo = new FileInfo(archivePath);
             var guessedPassword = SevenZipClient.GuessPasswordFromFileName(archivePath);
             SevenZipClient.ArchiveListing listing;
@@ -158,11 +337,11 @@ public sealed partial class PackageScanner
 
             try
             {
-                listing = SevenZipClient.ListArchive(archivePath);
+                listing = SevenZipClient.ListArchive(archivePath, ct: ct);
             }
             catch (ArchivePasswordException) when (!string.IsNullOrEmpty(guessedPassword))
             {
-                listing = SevenZipClient.ListArchive(archivePath, guessedPassword);
+                listing = SevenZipClient.ListArchive(archivePath, guessedPassword, ct);
                 listingPassword = guessedPassword;
             }
 
@@ -175,8 +354,8 @@ public sealed partial class PackageScanner
             var metadataPath = PayloadPathHelper.FindPackageMetadataPath(entryNames);
             if (metadataPath != null)
             {
-                var bytes = SevenZipClient.ReadEntryBytes(archivePath, metadataPath, listingPassword ?? guessedPassword)
-                            ?? SevenZipClient.ReadEntryBytes(archivePath, metadataPath);
+                var bytes = SevenZipClient.ReadEntryBytes(archivePath, metadataPath, listingPassword ?? guessedPassword, ct)
+                            ?? SevenZipClient.ReadEntryBytes(archivePath, metadataPath, ct: ct);
                 if (bytes != null)
                 {
                     metadataText = DecodeTextSmart(bytes);
@@ -205,6 +384,10 @@ public sealed partial class PackageScanner
             }
 
             return pkg;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (ArchivePasswordException)
         {
@@ -445,10 +628,11 @@ public sealed partial class PackageScanner
             }
         }
 
-        PopulateEntryStats(pkg, entryPaths);
+        var mapPaths = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths);
+        PopulateEntryStats(pkg, entryPaths, mapPaths.Count);
         if (pkg.Campaign == CampaignType.Unknown)
         {
-            pkg.Campaign = InferCampaignFromPaths(entryPaths);
+            pkg.Campaign = InferCampaignFromMapPaths(mapPaths);
         }
 
         return pkg;
@@ -461,8 +645,8 @@ public sealed partial class PackageScanner
         DateTime lastModified,
         List<string> entryPaths)
     {
-        var mapCount = PayloadPathHelper.CountDistinctMapPayloads(entryPaths);
-        if (mapCount == 0)
+        var mapPaths = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths);
+        if (mapPaths.Count == 0)
         {
             var modPkg = new CampaignPackage
             {
@@ -478,12 +662,12 @@ public sealed partial class PackageScanner
                 LastModified = lastModified,
                 Campaign = CampaignType.Unknown
             };
-            PopulateEntryStats(modPkg, entryPaths);
+            PopulateEntryStats(modPkg, entryPaths, 0);
             return modPkg.ModDependencies.Count > 0 ? modPkg : null;
         }
 
         var title = CleanTitleFromPath(sourcePath);
-        var inferredCampaign = InferCampaignFromPaths(entryPaths);
+        var inferredCampaign = InferCampaignFromMapPaths(mapPaths);
         if (inferredCampaign == CampaignType.Unknown)
         {
             inferredCampaign = InferCampaignFromName(title);
@@ -491,6 +675,7 @@ public sealed partial class PackageScanner
 
         if (PayloadPathHelper.TryDetectLauncherLayout(
                 entryPaths,
+                mapPaths,
                 IsCanonicalCampaignMapName,
                 out var mapsSubdir,
                 out var launcherMapRel,
@@ -513,7 +698,7 @@ public sealed partial class PackageScanner
                 LauncherMapRelativePath = launcherMapRel,
                 SwitcherMapCandidates = mapCandidates
             };
-            PopulateEntryStats(launcherPkg, entryPaths);
+            PopulateEntryStats(launcherPkg, entryPaths, mapPaths.Count);
             return launcherPkg;
         }
 
@@ -523,7 +708,7 @@ public sealed partial class PackageScanner
             !entryPaths.Any(p => p.Contains("Maps/campaign/", StringComparison.OrdinalIgnoreCase)))
         {
             var customSubdir = PayloadPathHelper.BuildCustomCampaignsSubdir(title);
-            var looseCandidates = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths)
+            var looseCandidates = mapPaths
                 .Select(p => $"{customSubdir}/{Path.GetFileName(p)}")
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
@@ -548,7 +733,7 @@ public sealed partial class PackageScanner
                     LauncherMapRelativePath = looseCandidates[0],
                     SwitcherMapCandidates = looseCandidates
                 };
-                PopulateEntryStats(loosePkg, entryPaths);
+                PopulateEntryStats(loosePkg, entryPaths, mapPaths.Count);
                 return loosePkg;
             }
         }
@@ -568,13 +753,13 @@ public sealed partial class PackageScanner
             Campaign = inferredCampaign
         };
 
-        PopulateEntryStats(pkg, entryPaths);
+        PopulateEntryStats(pkg, entryPaths, mapPaths.Count);
         return pkg;
     }
 
-    private static void PopulateEntryStats(CampaignPackage pkg, List<string> entryPaths)
+    private static void PopulateEntryStats(CampaignPackage pkg, List<string> entryPaths, int mapCount)
     {
-        pkg.MapCount = PayloadPathHelper.CountDistinctMapPayloads(entryPaths);
+        pkg.MapCount = mapCount;
         pkg.HasLotvPrologue = pkg.HasLotvPrologue || entryPaths.Any(p =>
             p.Contains("voidprologue", StringComparison.OrdinalIgnoreCase) ||
             p.Contains("lotvprologue", StringComparison.OrdinalIgnoreCase));
@@ -596,9 +781,11 @@ public sealed partial class PackageScanner
         pkg.ModDependencies.AddRange(modNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
     }
 
-    public static CampaignType InferCampaignFromPaths(IEnumerable<string> entryPaths)
+    public static CampaignType InferCampaignFromPaths(IEnumerable<string> entryPaths) =>
+        InferCampaignFromMapPaths(PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths));
+
+    private static CampaignType InferCampaignFromMapPaths(IReadOnlyList<string> mapPaths)
     {
-        var mapPaths = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths);
 
         if (mapPaths.Count == 0)
             return CampaignType.Unknown;
@@ -617,7 +804,7 @@ public sealed partial class PackageScanner
                               p.Contains("/nova/", StringComparison.OrdinalIgnoreCase)))
             return CampaignType.NCO;
 
-        if (mapPaths.Any(p => Regex.IsMatch(p, @"(^|/)Maps/campaign/[^/]+\.SC2Map$", RegexOptions.IgnoreCase)))
+        if (mapPaths.Any(p => RootCampaignMapRegex().IsMatch(p)))
             return CampaignType.WoL;
 
         // 2. Fallback: StarCraft II canonical map filename prefixes
@@ -639,7 +826,7 @@ public sealed partial class PackageScanner
                 return CampaignType.HotS;
             if (lowerPath.Contains("legacyofthevoid") || lowerPath.Contains("lotvte") || lowerPath.Contains("lotvze") || lowerPath.Contains("lotvpe"))
                 return CampaignType.LotV;
-            if (lowerPath.Contains("covertops") || Regex.IsMatch(Path.GetFileNameWithoutExtension(lowerPath), @"^(?:launcher)?[kp]co\d*$"))
+            if (lowerPath.Contains("covertops") || LauncherCovertOpsMapRegex().IsMatch(Path.GetFileNameWithoutExtension(lowerPath)))
                 return CampaignType.NCO;
         }
 
@@ -673,13 +860,13 @@ public sealed partial class PackageScanner
             return CampaignType.Unknown;
 
         var lower = name.ToLowerInvariant();
-        if (lower.Contains("自由之翼") || Regex.IsMatch(lower, @"\bwol\b") || lower.Contains("wings of liberty"))
+        if (lower.Contains("自由之翼") || WolWordRegex().IsMatch(lower) || lower.Contains("wings of liberty"))
             return CampaignType.WoL;
-        if (lower.Contains("虫群之心") || Regex.IsMatch(lower, @"\bhots\b") || lower.Contains("heart of the swarm"))
+        if (lower.Contains("虫群之心") || HotsWordRegex().IsMatch(lower) || lower.Contains("heart of the swarm"))
             return CampaignType.HotS;
-        if (lower.Contains("虚空之遗") || Regex.IsMatch(lower, @"\blotv\b") || lower.Contains("legacy of the void"))
+        if (lower.Contains("虚空之遗") || LotvWordRegex().IsMatch(lower) || lower.Contains("legacy of the void"))
             return CampaignType.LotV;
-        if (lower.Contains("诺娃") || lower.Contains("隐秘行动") || Regex.IsMatch(lower, @"\bnco\b") || lower.Contains("nova covert") || lower.Contains("covert ops"))
+        if (lower.Contains("诺娃") || lower.Contains("隐秘行动") || NcoWordRegex().IsMatch(lower) || lower.Contains("nova covert") || lower.Contains("covert ops"))
             return CampaignType.NCO;
 
         return CampaignType.Unknown;
@@ -706,5 +893,136 @@ public sealed partial class PackageScanner
         if (!string.IsNullOrWhiteSpace(ov.Description)) pkg.Description = ov.Description;
         if (ov.Campaign.HasValue && ov.Campaign.Value != CampaignType.Unknown)
             pkg.Campaign = ov.Campaign.Value;
+    }
+
+    private void EnsureCacheLoaded()
+    {
+        lock (_cacheLock)
+        {
+            if (_cacheLoaded)
+                return;
+
+            _cacheLoaded = true;
+            if (string.IsNullOrWhiteSpace(_cacheFilePath) || !File.Exists(_cacheFilePath))
+                return;
+
+            try
+            {
+                var json = File.ReadAllText(_cacheFilePath);
+                var store = JsonSerializer.Deserialize<CachedArchiveStore>(json, CacheJsonOptions);
+                if (store != null && store.SchemaVersion == CacheSchemaVersion && store.Entries != null)
+                {
+                    _archiveCache = new Dictionary<string, CachedArchiveRecord>(
+                        store.Entries, StringComparer.OrdinalIgnoreCase);
+                }
+            }
+            catch
+            {
+                _archiveCache = new Dictionary<string, CachedArchiveRecord>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    private void SaveCacheLocked()
+    {
+        if (string.IsNullOrWhiteSpace(_cacheFilePath))
+            return;
+
+        try
+        {
+            var dir = Path.GetDirectoryName(_cacheFilePath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            var store = new CachedArchiveStore
+            {
+                SchemaVersion = CacheSchemaVersion,
+                Entries = _archiveCache
+            };
+            var json = JsonSerializer.Serialize(store, CacheJsonOptions);
+            var tmpPath = $"{_cacheFilePath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tmpPath, json, Encoding.UTF8);
+            File.Move(tmpPath, _cacheFilePath, overwrite: true);
+        }
+        catch
+        {
+            // Cache persistence failure must never break library scanning.
+        }
+    }
+
+    private sealed class CachedArchiveStore
+    {
+        public int SchemaVersion { get; set; }
+        public Dictionary<string, CachedArchiveRecord>? Entries { get; set; }
+    }
+
+    private sealed class CachedArchiveRecord
+    {
+        public string SourcePath { get; set; } = string.Empty;
+        public long SizeBytes { get; set; }
+        public long LastWriteTimeUtcTicks { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public string Author { get; set; } = "未知";
+        public string Version { get; set; } = "-";
+        public string Description { get; set; } = string.Empty;
+        public CampaignType Campaign { get; set; }
+        public PackageFormat Format { get; set; }
+        public PackageKind Kind { get; set; }
+        public bool HasLotvPrologue { get; set; }
+        public int MapCount { get; set; }
+        public string? MapsSubdir { get; set; }
+        public string? LauncherMapRelativePath { get; set; }
+        public List<string> SwitcherMapCandidates { get; set; } = [];
+        public List<string> ModDependencies { get; set; } = [];
+        public bool IsEncrypted { get; set; }
+        public string? SuggestedPassword { get; set; }
+        public long LastModifiedUtcTicks { get; set; }
+
+        public static CachedArchiveRecord FromPackage(CampaignPackage pkg, long lastWriteUtcTicks) => new()
+        {
+            SourcePath = pkg.SourcePath,
+            SizeBytes = pkg.SizeBytes,
+            LastWriteTimeUtcTicks = lastWriteUtcTicks,
+            Title = pkg.Title,
+            Author = pkg.Author,
+            Version = pkg.Version,
+            Description = pkg.Description,
+            Campaign = pkg.Campaign,
+            Format = pkg.Format,
+            Kind = pkg.Kind,
+            HasLotvPrologue = pkg.HasLotvPrologue,
+            MapCount = pkg.MapCount,
+            MapsSubdir = pkg.MapsSubdir,
+            LauncherMapRelativePath = pkg.LauncherMapRelativePath,
+            SwitcherMapCandidates = [.. pkg.SwitcherMapCandidates],
+            ModDependencies = [.. pkg.ModDependencies],
+            IsEncrypted = pkg.IsEncrypted,
+            SuggestedPassword = pkg.SuggestedPassword,
+            LastModifiedUtcTicks = pkg.LastModified.ToUniversalTime().Ticks
+        };
+
+        public CampaignPackage ToPackage() => new()
+        {
+            Id = SourcePath,
+            Title = Title,
+            Author = Author,
+            Version = Version,
+            Description = Description,
+            Campaign = Campaign,
+            Format = Format,
+            Kind = Kind,
+            SourcePath = SourcePath,
+            IsDirectory = false,
+            HasLotvPrologue = HasLotvPrologue,
+            MapCount = MapCount,
+            MapsSubdir = MapsSubdir,
+            LauncherMapRelativePath = LauncherMapRelativePath,
+            SwitcherMapCandidates = [.. SwitcherMapCandidates],
+            ModDependencies = [.. ModDependencies],
+            IsEncrypted = IsEncrypted,
+            SuggestedPassword = SuggestedPassword,
+            SizeBytes = SizeBytes,
+            LastModified = new DateTime(LastModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime()
+        };
     }
 }

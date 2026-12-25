@@ -20,9 +20,9 @@
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
         <conv:InverseBoolToVisibilityConverter x:Key="InvBoolToVis" />
+        <conv:InverseBoolConverter x:Key="InvBool" />
         <conv:IndexEqualsVisibilityConverter x:Key="IndexEqVis" />
         <conv:NullToVisibilityConverter x:Key="NullToVis" />
-        <conv:CampaignDisplayConverter x:Key="CampaignDisplay" />
         <conv:FileSizeConverter x:Key="FileSize" />
         <conv:CampaignAccentBrushConverter x:Key="CampaignAccent" />
         <conv:CampaignBadgeTextConverter x:Key="CampaignBadge" />
@@ -46,7 +46,7 @@
 
         <Grid Grid.Row="1" Margin="16,8,16,8">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="228" MinWidth="180" MaxWidth="340" />
+                <ColumnDefinition x:Name="SidebarColumn" Width="228" MinWidth="180" MaxWidth="340" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
@@ -64,11 +64,12 @@
                             <Image Source="pack://application:,,,/Assets/koprulu.png" Width="28" Height="28" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality" />
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="KOPRULU" FontSize="14" FontWeight="Bold" />
-                                <TextBlock Text="战役管理器" FontSize="11" Opacity="0.6" />
+                                <TextBlock Text="{Binding AppVersionDisplay, StringFormat=战役管理器 · {0}}" FontSize="11" Opacity="0.6" />
                             </StackPanel>
                         </StackPanel>
 
-                        <RadioButton Content="战役总览"
+                        <RadioButton x:Name="NavOverviewRadio"
+                                     Content="战役总览"
                                      IsChecked="True"
                                      Margin="0,2"
                                      Padding="12,10"
@@ -602,6 +603,14 @@
 
                                     <ui:Button Content="启动游玩"
                                                Appearance="Success"
+                                               Background="#15803D"
+                                               BorderBrush="#16A34A"
+                                               Foreground="#FFFFFF"
+                                               MouseOverBackground="#166534"
+                                               MouseOverBorderBrush="#22C55E"
+                                               PressedBackground="#14532D"
+                                               PressedBorderBrush="#16A34A"
+                                               PressedForeground="#FFFFFF"
                                                HorizontalAlignment="Stretch"
                                                Icon="{ui:SymbolIcon Play24}"
                                                Margin="0,0,0,6"
@@ -692,7 +701,9 @@
                 </Grid>
 
                 <!-- Page 2: Settings & Logs -->
-                <Grid Visibility="{Binding SelectedNavIndex, Converter={StaticResource IndexEqVis}, ConverterParameter=2}">
+                <Grid Background="Transparent"
+                      PreviewMouseLeftButtonDown="LogContainer_PreviewMouseLeftButtonDown"
+                      Visibility="{Binding SelectedNavIndex, Converter={StaticResource IndexEqVis}, ConverterParameter=2}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
@@ -715,12 +726,20 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
+                                <StackPanel Grid.Column="0" Margin="0,0,10,0">
                                     <TextBlock Text="《星际争霸 II》根目录" FontWeight="SemiBold" Margin="0,0,0,2" />
                                     <TextBlock Text="{Binding Sc2Path}" Opacity="0.75" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <ui:Button Grid.Column="1"
+                                           Content="打开存档"
+                                           Appearance="Secondary"
+                                           VerticalAlignment="Center"
+                                           Icon="{ui:SymbolIcon FolderOpen24}"
+                                           Command="{Binding OpenSavesDirectoryCommand}" />
+                                <ui:Button Grid.Column="3"
                                            Content="浏览..."
                                            VerticalAlignment="Center"
                                            Click="BrowseSc2Path_Click" />
@@ -827,11 +846,58 @@
                                     BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
                                     BorderThickness="1">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="深色模式" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                    <ui:ToggleSwitch IsChecked="{Binding IsDarkTheme}" />
+                                    <TextBlock Text="外观主题" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <ComboBox SelectedIndex="{Binding ThemeModeIndex}" MinWidth="112" Margin="0,0,8,0">
+                                        <ComboBoxItem Content="跟随系统" />
+                                        <ComboBoxItem Content="浅色" />
+                                        <ComboBoxItem Content="深色" />
+                                    </ComboBox>
+                                    <ui:Button Content="重置界面"
+                                               Appearance="Secondary"
+                                               Icon="{ui:SymbolIcon ArrowReset24}"
+                                               ToolTip="仅恢复外观主题、窗口布局与筛选条件，不清除游戏路径和战役库"
+                                               Command="{Binding ResetUiSettingsCommand}" />
                                 </StackPanel>
                             </Border>
                         </Grid>
+
+                        <!-- Version & Update -->
+                        <Border Padding="12"
+                                Margin="0,8,0,0"
+                                CornerRadius="8"
+                                Background="{ui:ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ui:ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                    <TextBlock Text="{Binding AppVersionDisplay, StringFormat=关于 Koprulu · 当前版本 {0}}"
+                                               FontWeight="SemiBold"
+                                               Margin="0,0,0,2" />
+                                    <TextBlock Text="{Binding UpdateStatusText}"
+                                               FontSize="12"
+                                               Opacity="0.7"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <ui:Button Grid.Column="1"
+                                           Content="Releases"
+                                           Appearance="Secondary"
+                                           VerticalAlignment="Center"
+                                           Icon="{ui:SymbolIcon Globe24}"
+                                           Command="{Binding OpenReleasesPageCommand}" />
+                                <ui:Button Grid.Column="3"
+                                           Content="检查更新"
+                                           VerticalAlignment="Center"
+                                           Icon="{ui:SymbolIcon ArrowClockwise24}"
+                                           IsEnabled="{Binding IsCheckingUpdates, Converter={StaticResource InvBool}}"
+                                           Command="{Binding CheckForUpdatesCommand}" />
+                            </Grid>
+                        </Border>
                     </StackPanel>
 
                     <!-- Activity Log -->
@@ -846,7 +912,7 @@
                                        Text="操作日志"
                                        FontWeight="SemiBold"
                                        Margin="0,0,0,8" />
-                            <ListBox ItemsSource="{Binding Logs}" FontFamily="Consolas" FontSize="12" />
+                            <ListBox x:Name="LogsListBox" ItemsSource="{Binding Logs}" FontFamily="Consolas" FontSize="12" />
                         </DockPanel>
                     </Border>
                 </Grid>

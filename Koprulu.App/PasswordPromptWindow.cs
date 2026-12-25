@@ -47,37 +47,37 @@ internal static class PasswordPromptWindow
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right
         };
-        var cancelBtn = new Wpf.Ui.Controls.Button
-        {
-            Content = "取消",
-            Appearance = ControlAppearance.Secondary,
-            MinWidth = 76,
-            Margin = new Thickness(0, 0, 8, 0),
-            IsCancel = true
-        };
         var okBtn = new Wpf.Ui.Controls.Button
         {
             Content = "确定",
             Appearance = ControlAppearance.Primary,
             MinWidth = 76,
+            Margin = new Thickness(0, 0, 8, 0),
             IsDefault = true
+        };
+        var cancelBtn = new Wpf.Ui.Controls.Button
+        {
+            Content = "取消",
+            Appearance = ControlAppearance.Secondary,
+            MinWidth = 76,
+            IsCancel = true
         };
 
         string? result = null;
-        cancelBtn.Click += (_, _) =>
-        {
-            dialog.DialogResult = false;
-            dialog.Close();
-        };
         okBtn.Click += (_, _) =>
         {
             result = pwdBox.Password;
             dialog.DialogResult = true;
             dialog.Close();
         };
+        cancelBtn.Click += (_, _) =>
+        {
+            dialog.DialogResult = false;
+            dialog.Close();
+        };
 
-        btnPanel.Children.Add(cancelBtn);
         btnPanel.Children.Add(okBtn);
+        btnPanel.Children.Add(cancelBtn);
         Grid.SetRow(btnPanel, 2);
 
         root.Children.Add(promptText);

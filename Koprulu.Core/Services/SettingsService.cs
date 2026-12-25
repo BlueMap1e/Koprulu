@@ -52,9 +52,9 @@ public sealed class SettingsService
                 return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Fallback to default settings if corrupted
+            BackupCorruptedFile(_settingsPath, ex);
         }
 
         return new AppSettings();
@@ -78,9 +78,9 @@ public sealed class SettingsService
                        ?? new Dictionary<CampaignType, ActiveCampaignInfo>();
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore corrupted state
+            BackupCorruptedFile(_statePath, ex);
         }
 
         return new Dictionary<CampaignType, ActiveCampaignInfo>();
@@ -91,5 +91,22 @@ public sealed class SettingsService
         Directory.CreateDirectory(_appDataDir);
         var json = JsonSerializer.Serialize(state, JsonOptions);
         File.WriteAllText(_statePath, json);
+    }
+
+    private void BackupCorruptedFile(string path, Exception ex)
+    {
+        AppLogger.WriteLine(LogsDirectory, $"读取配置失败 ({Path.GetFileName(path)}): {ex.Message}");
+        try
+        {
+            if (File.Exists(path))
+            {
+                var backupPath = $"{path}.corrupted_{DateTime.Now:yyyyMMddHHmmss}.bak";
+                File.Copy(path, backupPath, overwrite: true);
+            }
+        }
+        catch
+        {
+            // Best-effort backup
+        }
     }
 }

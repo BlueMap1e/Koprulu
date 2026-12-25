@@ -1,6 +1,14 @@
 ﻿using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using Koprulu.App.ViewModels;
+using Koprulu.Core.Models;
 using Microsoft.Win32;
+using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
 
 namespace Koprulu.App;
@@ -8,28 +16,178 @@ namespace Koprulu.App;
 public partial class MainWindow : FluentWindow
 {
     private readonly MainViewModel _viewModel;
+    private readonly WindowBackdropType _backdropType;
+    private bool _isWatchingSystemTheme;
 
     public MainWindow()
     {
         InitializeComponent();
-        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
-            WindowBackdrop.IsSupported(WindowBackdropType.Mica))
-        {
-            WindowBackdropType = WindowBackdropType.Mica;
-        }
-        _viewModel = new MainViewModel();
-        DataContext = _viewModel;
+        _backdropType = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) &&
+                        WindowBackdrop.IsSupported(WindowBackdropType.Mica)
+            ? WindowBackdropType.Mica
+            : WindowBackdropType.None;
+        WindowBackdropType = _backdropType;
 
+        _viewModel = new MainViewModel(_backdropType);
+        DataContext = _viewModel;
+        RestoreWindowLayout();
+        SyncNavRadioButtons();
+
+        _viewModel.UiLayoutResetRequested += ResetWindowLayoutToDefault;
         _viewModel.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(MainViewModel.SelectedNavIndex))
             {
-                if (_viewModel.SelectedNavIndex == 1) NavLibraryRadio.IsChecked = true;
-                else if (_viewModel.SelectedNavIndex == 2) NavSettingsRadio.IsChecked = true;
+                SyncNavRadioButtons();
+            }
+            else if (e.PropertyName == nameof(MainViewModel.ThemeModeIndex))
+            {
+                SyncSystemThemeWatcher();
+                if (WindowBackdropType != _backdropType)
+                {
+                    WindowBackdropType = _backdropType;
+                }
             }
         };
 
-        Loaded += async (_, _) => await _viewModel.InitializeAsync();
+        Loaded += async (_, _) =>
+        {
+            SyncSystemThemeWatcher();
+            if (WindowBackdropType != _backdropType)
+            {
+                WindowBackdropType = _backdropType;
+            }
+            await _viewModel.InitializeAsync();
+        };
+        Closing += (_, _) =>
+        {
+            SaveWindowLayout();
+            UnwatchSystemThemeSafe();
+        };
+        Closed += (_, _) => _viewModel.CancelPendingOperations();
+    }
+
+    private void RestoreWindowLayout()
+    {
+        var (savedW, savedH, isMaximized, savedSidebarW) = _viewModel.GetSavedWindowLayout();
+        var workArea = SystemParameters.WorkArea;
+
+        if (savedW is > 0 && savedH is > 0)
+        {
+            Width = Math.Clamp(savedW.Value, MinWidth, Math.Max(MinWidth, workArea.Width));
+            Height = Math.Clamp(savedH.Value, MinHeight, Math.Max(MinHeight, workArea.Height));
+        }
+
+        if (savedSidebarW is > 0)
+        {
+            var clampedSidebar = Math.Clamp(savedSidebarW.Value, SidebarColumn.MinWidth, SidebarColumn.MaxWidth);
+            SidebarColumn.Width = new GridLength(clampedSidebar, GridUnitType.Pixel);
+        }
+
+        if (isMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    private void SyncNavRadioButtons()
+    {
+        if (_viewModel.SelectedNavIndex == 0) NavOverviewRadio.IsChecked = true;
+        else if (_viewModel.SelectedNavIndex == 1) NavLibraryRadio.IsChecked = true;
+        else if (_viewModel.SelectedNavIndex == 2) NavSettingsRadio.IsChecked = true;
+    }
+
+    private void ResetWindowLayoutToDefault()
+    {
+        WindowState = WindowState.Normal;
+        Width = 1120;
+        Height = 740;
+        SidebarColumn.Width = new GridLength(228, GridUnitType.Pixel);
+
+        var workArea = SystemParameters.WorkArea;
+        Left = workArea.Left + (workArea.Width - Width) / 2;
+        Top = workArea.Top + (workArea.Height - Height) / 2;
+    }
+
+    private void SaveWindowLayout()
+    {
+        var normalBounds = WindowState == WindowState.Normal
+            ? new Rect(Left, Top, Width, Height)
+            : RestoreBounds;
+        double width = double.IsFinite(normalBounds.Width) && normalBounds.Width > 0 ? normalBounds.Width : Width;
+        double height = double.IsFinite(normalBounds.Height) && normalBounds.Height > 0 ? normalBounds.Height : Height;
+        double sidebarWidth = SidebarColumn.ActualWidth > 0 ? SidebarColumn.ActualWidth : SidebarColumn.Width.Value;
+
+        _viewModel.SaveWindowLayout(
+            width,
+            height,
+            WindowState == WindowState.Maximized,
+            sidebarWidth);
+    }
+
+    private void SyncSystemThemeWatcher()
+    {
+        if (!IsLoaded)
+            return;
+
+        if (_viewModel.ThemeMode == AppThemeMode.Auto)
+        {
+            if (!_isWatchingSystemTheme)
+            {
+                SystemThemeWatcher.Watch(this, _backdropType, updateAccents: true);
+                _isWatchingSystemTheme = true;
+            }
+        }
+        else if (_isWatchingSystemTheme)
+        {
+            UnwatchSystemThemeSafe();
+        }
+    }
+
+    private void UnwatchSystemThemeSafe()
+    {
+        if (!_isWatchingSystemTheme)
+            return;
+
+        _isWatchingSystemTheme = false;
+        try
+        {
+            if (new WindowInteropHelper(this).Handle != IntPtr.Zero)
+            {
+                SystemThemeWatcher.UnWatch(this);
+            }
+        }
+        catch
+        {
+            // Ignore if window handle is already tearing down
+        }
+    }
+
+    private void LogContainer_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (LogsListBox.SelectedIndex < 0 || e.OriginalSource is not DependencyObject source)
+            return;
+
+        if (ItemsControl.ContainerFromElement(LogsListBox, source) is ListBoxItem)
+            return;
+
+        if (FindAncestor<ScrollBar>(source) != null)
+            return;
+
+        LogsListBox.UnselectAll();
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current != null)
+        {
+            if (current is T match)
+                return match;
+            current = current is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return null;
     }
 
     private void NavOverview_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedNavIndex = 0;

@@ -74,21 +74,21 @@ internal static partial class SevenZipClient
         return Path.Combine(targetDir, "7z.exe");
     }
 
-    public static List<string> ListFileEntries(string archivePath, string? password = null) =>
-        ListArchive(archivePath, password).FilePaths;
-
-    public static ArchiveListing ListArchive(string archivePath, string? password = null)
+    public static ArchiveListing ListArchive(string archivePath, string? password = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var exe = EnsureToolExtracted();
         var args = BuildBaseArgs(["l", "-slt", "-sccUTF-8", "-ba", FormatPasswordSwitch(password)], archivePath);
         var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
+        using var reg = RegisterKillOnCancel(proc, ct);
 
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
         proc.WaitForExit();
+        ct.ThrowIfCancellationRequested();
 
         var stdout = stdoutTask.GetAwaiter().GetResult();
         var stderr = stderrTask.GetAwaiter().GetResult();
@@ -106,19 +106,22 @@ internal static partial class SevenZipClient
         return ParseSltListing(stdout);
     }
 
-    public static byte[]? ReadEntryBytes(string archivePath, string entryPath, string? password = null)
+    public static byte[]? ReadEntryBytes(string archivePath, string entryPath, string? password = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var exe = EnsureToolExtracted();
         var args = BuildBaseArgs(["x", "-so", "-sccUTF-8", FormatPasswordSwitch(password)], archivePath, entryPath);
         var psi = CreateStartInfo(exe, args);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
+        using var reg = RegisterKillOnCancel(proc, ct);
 
         using var ms = new MemoryStream();
         var copyTask = proc.StandardOutput.BaseStream.CopyToAsync(ms);
         var stderrTask = proc.StandardError.ReadToEndAsync();
         proc.WaitForExit();
+        ct.ThrowIfCancellationRequested();
         copyTask.GetAwaiter().GetResult();
         _ = stderrTask.GetAwaiter().GetResult();
 
@@ -132,6 +135,7 @@ internal static partial class SevenZipClient
         IProgress<int>? extractPercentageProgress = null,
         string? password = null)
     {
+        ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(destinationDir);
         var exe = EnsureToolExtracted();
         var args = BuildBaseArgs(["x", "-y", "-bsp1", "-sccUTF-8", FormatPasswordSwitch(password), $"-o{destinationDir}"], archivePath);
@@ -139,19 +143,7 @@ internal static partial class SevenZipClient
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动 7z.exe 进程。");
-
-        using var reg = ct.Register(() =>
-        {
-            try
-            {
-                if (!proc.HasExited)
-                    proc.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-                // Ignore kill race
-            }
-        });
+        using var reg = RegisterKillOnCancel(proc, ct);
 
         var stdoutTask = ReadStdoutWithProgressAsync(proc.StandardOutput, extractPercentageProgress);
         var stderrTask = proc.StandardError.ReadToEndAsync();
@@ -188,6 +180,25 @@ internal static partial class SevenZipClient
             return en.Groups[1].Value;
 
         return null;
+    }
+
+    private static CancellationTokenRegistration RegisterKillOnCancel(Process proc, CancellationToken ct)
+    {
+        if (!ct.CanBeCanceled)
+            return default;
+
+        return ct.Register(() =>
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Ignore kill race
+            }
+        });
     }
 
     private static string FormatPasswordSwitch(string? password) =>
@@ -296,9 +307,6 @@ internal static partial class SevenZipClient
 
         return psi;
     }
-
-    internal static List<string> ParseSltFilePaths(string sltOutput) =>
-        ParseSltListing(sltOutput).FilePaths;
 
     internal static ArchiveListing ParseSltListing(string sltOutput)
     {

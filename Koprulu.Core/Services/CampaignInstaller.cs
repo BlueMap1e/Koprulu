@@ -170,7 +170,7 @@ public sealed class CampaignInstaller
             if (!modPackage.IsDirectory && modPackage.SourcePath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
             {
                 var modName = Path.GetFileName(modPackage.SourcePath);
-                CleanConflictingModTarget(modsRoot, modName, isFolderMod: false);
+                CleanConflictingPayloadTarget(modsRoot, modName, isFolderPayload: false);
                 var destPath = Path.Combine(modsRoot, modName);
                 progress?.Report(new InstallProgress { Percentage = 60, Message = $"正在部署 Mod: {modName}" });
                 CopyFileOverwrite(modPackage.SourcePath, destPath);
@@ -179,7 +179,7 @@ public sealed class CampaignInstaller
             else if (modPackage.IsDirectory && modPackage.SourcePath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
             {
                 var modName = Path.GetFileName(modPackage.SourcePath);
-                CleanConflictingModTarget(modsRoot, modName, isFolderMod: true);
+                CleanConflictingPayloadTarget(modsRoot, modName, isFolderPayload: true);
                 var files = Directory.EnumerateFiles(modPackage.SourcePath, "*", SearchOption.AllDirectories).ToList();
                 int i = 0;
                 foreach (var file in files)
@@ -991,9 +991,6 @@ public sealed class CampaignInstaller
         return false;
     }
 
-    private static void CleanConflictingModTarget(string modsRoot, string modTopName, bool isFolderMod) =>
-        CleanConflictingPayloadTarget(modsRoot, modTopName, isFolderMod);
-
     private static void CleanConflictingPayloadTarget(string baseRoot, string targetRelPath, bool isFolderPayload)
     {
         var targetPath = Path.Combine(baseRoot, targetRelPath);
@@ -1007,64 +1004,48 @@ public sealed class CampaignInstaller
         }
     }
 
-    private static void MoveFileOverwrite(string sourcePath, string destPath)
-    {
-        try
+    private static void MoveFileOverwrite(string sourcePath, string destPath) =>
+        ExecuteIoWithLockHint(() =>
         {
             if (File.Exists(destPath))
-            {
                 File.SetAttributes(destPath, FileAttributes.Normal);
-            }
             File.Move(sourcePath, destPath, overwrite: true);
-        }
-        catch (IOException ex)
-        {
-            throw new IOException($"无法写入文件 {Path.GetFileName(destPath)}，请确认《星际争霸 II》已完全关闭。", ex);
-        }
-    }
+        }, "写入文件", destPath);
 
-    private static void CopyFileOverwrite(string sourcePath, string destPath)
-    {
-        try
+    private static void CopyFileOverwrite(string sourcePath, string destPath) =>
+        ExecuteIoWithLockHint(() =>
         {
             if (File.Exists(destPath))
-            {
                 File.SetAttributes(destPath, FileAttributes.Normal);
-            }
             File.Copy(sourcePath, destPath, overwrite: true);
-        }
-        catch (IOException ex)
-        {
-            throw new IOException($"无法写入文件 {Path.GetFileName(destPath)}，请确认《星际争霸 II》已完全关闭。", ex);
-        }
-    }
+        }, "写入文件", destPath);
 
-    private static void DeleteFileSafe(string path)
-    {
-        try
+    private static void DeleteFileSafe(string path) =>
+        ExecuteIoWithLockHint(() =>
         {
             File.SetAttributes(path, FileAttributes.Normal);
             File.Delete(path);
-        }
-        catch (IOException ex)
-        {
-            throw new IOException($"无法删除文件 {Path.GetFileName(path)}，请确认《星际争霸 II》已完全关闭。", ex);
-        }
-    }
+        }, "删除文件", path);
 
-    private static void DeleteDirectorySafe(string path)
-    {
-        try
+    private static void DeleteDirectorySafe(string path) =>
+        ExecuteIoWithLockHint(() =>
         {
             foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
             {
                 File.SetAttributes(file, FileAttributes.Normal);
             }
             Directory.Delete(path, recursive: true);
+        }, "清理目录", path);
+
+    private static void ExecuteIoWithLockHint(Action ioAction, string operation, string targetPath)
+    {
+        try
+        {
+            ioAction();
         }
         catch (IOException ex)
         {
-            throw new IOException($"无法清理目录 {Path.GetFileName(path)}，请确认《星际争霸 II》已完全关闭。", ex);
+            throw new IOException($"无法{operation} {Path.GetFileName(targetPath)}，请确认《星际争霸 II》已完全关闭。", ex);
         }
     }
 }
