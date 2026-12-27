@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
 namespace Koprulu.Core.Models;
@@ -28,39 +26,24 @@ public sealed class ActiveExtraModInfo
     public string SourcePath { get; set; } = string.Empty;
     public DateTime ActivatedAt { get; set; }
     public List<string> InstalledMods { get; set; } = [];
+    [JsonIgnore]
+    public List<string> ConflictWarnings { get; set; } = [];
 }
 
-public sealed class ActiveLauncherCampaignInfo : INotifyPropertyChanged
+public sealed class ActiveLauncherCampaignInfo
 {
-    private string _launcherMapRelativePath = string.Empty;
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
     public string Id { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public CampaignType Campaign { get; set; } = CampaignType.Unknown;
     public string SourcePath { get; set; } = string.Empty;
     public string MapsSubdir { get; set; } = string.Empty;
-
-    public string LauncherMapRelativePath
-    {
-        get => _launcherMapRelativePath;
-        set
-        {
-            if (string.Equals(_launcherMapRelativePath, value, StringComparison.Ordinal))
-                return;
-            _launcherMapRelativePath = value;
-            OnPropertyChanged();
-        }
-    }
-
+    public string LauncherMapRelativePath { get; set; } = string.Empty;
     public DateTime ActivatedAt { get; set; }
     public List<string> AvailableMaps { get; set; } = [];
     public List<string> InstalledMaps { get; set; } = [];
     public List<string> InstalledMods { get; set; } = [];
-
-    private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    [JsonIgnore]
+    public List<string> ConflictWarnings { get; set; } = [];
 }
 
 public sealed class AppSettings
@@ -103,6 +86,9 @@ public sealed class ActiveCampaignInfo
     public string? SourcePath { get; set; }
     public DateTime? ActivatedAt { get; set; }
     public List<string> InstalledMods { get; set; } = [];
+    public List<string> AppliedPatches { get; set; } = [];
+    [JsonIgnore]
+    public List<string> ConflictWarnings { get; set; } = [];
     public bool IsCustom => !string.IsNullOrEmpty(SourcePath) || FormatBadge != "原版";
 }
 

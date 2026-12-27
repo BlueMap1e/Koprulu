@@ -31,7 +31,11 @@ public static class StarCraftLocator
 
     public static string? AutoDetectStarCraftDirectory()
     {
-        // 1. Check Blizzard.SC2Save registry key (same strategy as SC2CCM)
+        // 1. Check Windows Uninstall registry entries (Battle.net / official installer)
+        if (TryDetectFromUninstallRegistry() is { } uninstallDir)
+            return uninstallDir;
+
+        // 2. Check Blizzard.SC2Save registry key (same strategy as SC2CCM)
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"Software\Classes\Blizzard.SC2Save\shell\open\command");
@@ -69,11 +73,39 @@ public static class StarCraftLocator
             // Ignore
         }
 
-        // 3. Probe common installation paths
+        // 4. Probe common installation paths
         foreach (var candidate in CommonPaths)
         {
             if (IsValidStarCraftDirectory(candidate))
                 return candidate;
+        }
+
+        return null;
+    }
+
+    private static string? TryDetectFromUninstallRegistry()
+    {
+        (RegistryKey Root, string SubKey)[] uninstallKeys =
+        [
+            (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\StarCraft II"),
+            (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\StarCraft II"),
+            (Registry.CurrentUser, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\StarCraft II"),
+            (Registry.CurrentUser, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\StarCraft II")
+        ];
+
+        foreach (var (root, subKey) in uninstallKeys)
+        {
+            try
+            {
+                using var key = root.OpenSubKey(subKey);
+                var location = key?.GetValue("InstallLocation")?.ToString()?.Trim().Trim('"');
+                if (IsValidStarCraftDirectory(location))
+                    return location;
+            }
+            catch
+            {
+                // Ignore registry access failures
+            }
         }
 
         return null;
@@ -181,7 +213,16 @@ public static class StarCraftLocator
 
     public static bool IsStarCraftRunning()
     {
-        string[] processNames = ["SC2_x64", "SC2", "StarCraft II", "SC2Switcher_x64", "SC2Switcher"];
+        string[] processNames =
+        [
+            "SC2_x64",
+            "SC2",
+            "StarCraft II",
+            "SC2Switcher_x64",
+            "SC2Switcher",
+            "SC2Editor_x64",
+            "SC2Editor"
+        ];
         foreach (var name in processNames)
         {
             var processes = Process.GetProcessesByName(name);

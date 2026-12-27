@@ -14,10 +14,13 @@ public sealed class SettingsService
     private readonly string _appDataDir;
     private readonly string _settingsPath;
     private readonly string _statePath;
+    private readonly string _manifestPath;
 
     public AppStoragePaths StoragePaths { get; }
     public string DataDirectory => _appDataDir;
     public string LogsDirectory => StoragePaths.LogsDirectory;
+    public string ManifestFilePath => _manifestPath;
+    public InstalledManifestStore ManifestStore { get; }
     public bool IsPortableMode => StoragePaths.IsPortable;
     public string ModeDisplayName => StoragePaths.ModeDisplayName;
 
@@ -40,6 +43,8 @@ public sealed class SettingsService
 
         _settingsPath = Path.Combine(_appDataDir, "settings.json");
         _statePath = Path.Combine(_appDataDir, "active_state.json");
+        _manifestPath = Path.Combine(_appDataDir, "installed_manifest.json");
+        ManifestStore = new InstalledManifestStore(_manifestPath, LogsDirectory);
     }
 
     public AppSettings LoadSettings()
@@ -64,7 +69,7 @@ public sealed class SettingsService
     {
         Directory.CreateDirectory(_appDataDir);
         var json = JsonSerializer.Serialize(settings, JsonOptions);
-        File.WriteAllText(_settingsPath, json);
+        AtomicFileWriter.WriteAllTextAtomic(_settingsPath, json);
     }
 
     public Dictionary<CampaignType, ActiveCampaignInfo> LoadActiveState()
@@ -90,7 +95,7 @@ public sealed class SettingsService
     {
         Directory.CreateDirectory(_appDataDir);
         var json = JsonSerializer.Serialize(state, JsonOptions);
-        File.WriteAllText(_statePath, json);
+        AtomicFileWriter.WriteAllTextAtomic(_statePath, json);
     }
 
     private void BackupCorruptedFile(string path, Exception ex)
