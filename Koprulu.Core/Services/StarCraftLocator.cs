@@ -199,10 +199,13 @@ public static class StarCraftLocator
         if (string.IsNullOrWhiteSpace(sc2RootPath) || string.IsNullOrWhiteSpace(mapRelativeToMapsFolder))
             return false;
 
-        var mapPath = Path.Combine(
-            sc2RootPath,
-            "Maps",
-            mapRelativeToMapsFolder.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar));
+        var mapsRoot = Path.Combine(sc2RootPath, "Maps");
+        if (!PathSafety.TryCombineUnderRoot(mapsRoot, mapRelativeToMapsFolder, out var mapPath))
+            return false;
+
+        if (PathSafety.IsReparsePoint(mapPath))
+            return false;
+
         if (!File.Exists(mapPath) && !Directory.Exists(mapPath))
             return false;
 

@@ -1,9 +1,9 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Koprulu.App.Services;
 using Koprulu.Core.Models;
 using Koprulu.Core.Services;
 using Wpf.Ui.Appearance;
@@ -19,7 +19,15 @@ public sealed partial class ActiveCampaignCardViewModel : ObservableObject
     [ObservableProperty] private string _author = "Blizzard";
     [ObservableProperty] private string _version = "-";
     [ObservableProperty] private string _formatBadge = "原版";
-    [ObservableProperty] private bool _isCustom;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRestore))]
+    private bool _isCustom;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRestore))]
+    private bool _isBusy;
+
+    public bool CanRestore => IsCustom && !IsBusy;
 
     public ActiveCampaignCardViewModel(CampaignType campaign)
     {
@@ -42,6 +50,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly PackageScanner _scanner;
     private readonly PackageImporter _importer = new();
     private readonly CampaignInstaller _installer = new();
+    private readonly IShellLauncher _shellLauncher;
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly Wpf.Ui.Controls.WindowBackdropType _backdropType;
 
@@ -82,14 +91,24 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private int _campaignFilterIndex; // 0=All, 1=WoL, 2=HotS, 3=LotV, 4=NCO, 5=Unknown
     [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM, 3=Mod补丁, 4=Switcher
 
-    [ObservableProperty] private CampaignPackage? _selectedPackage;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedLauncherMapBannerPath))]
+    private CampaignPackage? _selectedPackage;
     [ObservableProperty] private bool _isSelectedNormalCampaign;
     [ObservableProperty] private bool _isSelectedModPatch;
     [ObservableProperty] private bool _isSelectedModInstalled;
     [ObservableProperty] private bool _isSelectedLauncherCampaign;
     [ObservableProperty] private bool _isSelectedLauncherInstalled;
     [ObservableProperty] private bool _hasMultipleSelectedLauncherMaps;
-    [ObservableProperty] private string? _selectedLauncherMap;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedLauncherMapBannerPath))]
+    private string? _selectedLauncherMap;
+
+    public string SelectedLauncherMapBannerPath =>
+        !string.IsNullOrWhiteSpace(SelectedLauncherMap)
+            ? SelectedLauncherMap
+            : (SelectedPackage?.LauncherMapRelativePath ?? string.Empty);
     [ObservableProperty] private bool _isSelectedCampaignUnknown;
     [ObservableProperty] private bool _isSelectedEncrypted;
     [ObservableProperty] private string _selectedEncryptionMessage = string.Empty;
@@ -118,9 +137,12 @@ public sealed partial class MainViewModel : ObservableObject
     public ObservableCollection<string> LibraryPaths { get; } = [];
     public ObservableCollection<string> Logs { get; } = [];
 
-    public MainViewModel(Wpf.Ui.Controls.WindowBackdropType backdropType = Wpf.Ui.Controls.WindowBackdropType.Mica)
+    public MainViewModel(
+        Wpf.Ui.Controls.WindowBackdropType backdropType = Wpf.Ui.Controls.WindowBackdropType.Mica,
+        IShellLauncher? shellLauncher = null)
     {
         _backdropType = backdropType;
+        _shellLauncher = shellLauncher ?? new ShellLauncher();
         _scanner = new PackageScanner(Path.Combine(_settingsService.DataDirectory, "scan_cache.json"));
         LoadConfiguration();
     }
@@ -279,6 +301,26 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateSelectedPackageFlags();
     }
 
+    private bool CanExecuteMutatingCommand() => !IsBusy;
+
+    partial void OnIsBusyChanged(bool value)
+    {
+        foreach (var card in ActiveCards)
+        {
+            card.IsBusy = value;
+        }
+
+        InstallPackageCommand.NotifyCanExecuteChanged();
+        RestoreCampaignCommand.NotifyCanExecuteChanged();
+        UninstallSelectedModPatchCommand.NotifyCanExecuteChanged();
+        UninstallExtraModCommand.NotifyCanExecuteChanged();
+        UninstallSelectedLauncherCampaignCommand.NotifyCanExecuteChanged();
+        UninstallLauncherCampaignCommand.NotifyCanExecuteChanged();
+        ScanLibraryCommand.NotifyCanExecuteChanged();
+        ArchiveUnusedModsCommand.NotifyCanExecuteChanged();
+        RemoveLibraryPathCommand.NotifyCanExecuteChanged();
+    }
+
     partial void OnSelectedLauncherMapChanged(string? value)
     {
         if (SelectedPackage is not { IsLauncherCampaign: true } pkg || string.IsNullOrWhiteSpace(value))
@@ -286,7 +328,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         pkg.LauncherMapRelativePath = value;
         var installed = _settings.InstalledLauncherCampaigns.FirstOrDefault(
-            c => c.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase));
+            c => c.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase) ||
+                 c.SourcePath.Equals(pkg.SourcePath, StringComparison.OrdinalIgnoreCase));
         if (installed != null)
         {
             var systemRel = value.Replace('/', Path.DirectorySeparatorChar);
@@ -294,13 +337,39 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 installed.LauncherMapRelativePath = systemRel;
                 _settingsService.SaveSettings(_settings);
-                RefreshLauncherCampaigns();
             }
         }
     }
 
-    public void PersistLauncherSelection()
+    public void PersistLauncherSelection(ActiveLauncherCampaignInfo? changedInfo = null)
     {
+        if (changedInfo != null && !string.IsNullOrWhiteSpace(changedInfo.LauncherMapRelativePath))
+        {
+            var normalizedRel = changedInfo.LauncherMapRelativePath.Replace('\\', '/');
+            var matchingPkg = _allPackages.FirstOrDefault(
+                p => p.Id.Equals(changedInfo.Id, StringComparison.OrdinalIgnoreCase) ||
+                     p.SourcePath.Equals(changedInfo.SourcePath, StringComparison.OrdinalIgnoreCase));
+            if (matchingPkg != null)
+            {
+                matchingPkg.LauncherMapRelativePath = normalizedRel;
+            }
+
+            if (SelectedPackage != null &&
+                (SelectedPackage.Id.Equals(changedInfo.Id, StringComparison.OrdinalIgnoreCase) ||
+                 SelectedPackage.SourcePath.Equals(changedInfo.SourcePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (SelectedLauncherMaps.Contains(normalizedRel))
+                {
+                    SelectedLauncherMap = normalizedRel;
+                }
+                else
+                {
+                    SelectedPackage.LauncherMapRelativePath = normalizedRel;
+                    OnPropertyChanged(nameof(SelectedLauncherMapBannerPath));
+                }
+            }
+        }
+
         _settingsService.SaveSettings(_settings);
     }
 
@@ -386,7 +455,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     public async Task ScanLibraryAsync()
     {
         if (IsBusy) return;
@@ -490,7 +559,7 @@ public sealed partial class MainViewModel : ObservableObject
                           ?? FilteredPackages.FirstOrDefault();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task InstallPackageAsync(CampaignPackage? package)
     {
         var target = package ?? SelectedPackage;
@@ -632,7 +701,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task RestoreCampaignAsync(CampaignType campaign)
     {
         if (IsBusy || !IsSc2PathValid) return;
@@ -700,7 +769,7 @@ public sealed partial class MainViewModel : ObservableObject
         AppendLog(StatusMessage);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallSelectedModPatchAsync()
     {
         if (SelectedPackage == null) return;
@@ -712,7 +781,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallExtraModAsync(ActiveExtraModInfo? modInfo)
     {
         if (modInfo == null || IsBusy || !IsSc2PathValid) return;
@@ -746,7 +815,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallSelectedLauncherCampaignAsync()
     {
         if (SelectedPackage == null) return;
@@ -758,7 +827,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallLauncherCampaignAsync(ActiveLauncherCampaignInfo? launcherInfo)
     {
         if (launcherInfo == null || IsBusy || !IsSc2PathValid) return;
@@ -814,13 +883,9 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        if (!StarCraftLocator.LaunchMap(Sc2Path, launcherInfo.LauncherMapRelativePath))
-        {
-            AppDialog.ShowWarning(
-                $"未找到入口地图 Maps\\{launcherInfo.LauncherMapRelativePath} 或 SC2Switcher，请尝试重新安装该 Switcher 战役。",
-                "启动失败");
+        var result = _shellLauncher.TryLaunchMap(Sc2Path, launcherInfo.LauncherMapRelativePath);
+        if (!HandleShellLaunchResult(result, "启动失败"))
             return;
-        }
 
         StatusMessage = $"已通过 SC2Switcher 启动: {launcherInfo.Title}";
         AppendLog($"已通过 SC2Switcher 启动: {launcherInfo.Title}（{launcherInfo.LauncherMapRelativePath}）");
@@ -829,27 +894,16 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void OpenPackageLocation()
     {
-        if (SelectedPackage == null || !File.Exists(SelectedPackage.SourcePath) && !Directory.Exists(SelectedPackage.SourcePath))
+        if (SelectedPackage == null || (!File.Exists(SelectedPackage.SourcePath) && !Directory.Exists(SelectedPackage.SourcePath)))
             return;
 
-        using var _ = Process.Start(new ProcessStartInfo
-        {
-            FileName = "explorer.exe",
-            Arguments = $"/select,\"{SelectedPackage.SourcePath}\"",
-            UseShellExecute = true
-        });
+        HandleShellLaunchResult(_shellLauncher.TryRevealInExplorer(SelectedPackage.SourcePath), "打开位置失败");
     }
 
     [RelayCommand]
     private void OpenDataDirectory()
     {
-        Directory.CreateDirectory(_settingsService.DataDirectory);
-        using var _ = Process.Start(new ProcessStartInfo
-        {
-            FileName = "explorer.exe",
-            Arguments = $"\"{_settingsService.DataDirectory}\"",
-            UseShellExecute = true
-        });
+        HandleShellLaunchResult(_shellLauncher.TryOpenDirectory(_settingsService.DataDirectory), "打开目录失败");
     }
 
     [RelayCommand]
@@ -864,13 +918,10 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        using var _ = Process.Start(new ProcessStartInfo
+        if (HandleShellLaunchResult(_shellLauncher.TryOpenDirectory(savesDir), "打开存档失败"))
         {
-            FileName = "explorer.exe",
-            Arguments = $"\"{savesDir}\"",
-            UseShellExecute = true
-        });
-        AppendLog($"已打开游戏存档目录: {savesDir}");
+            AppendLog($"已打开游戏存档目录: {savesDir}");
+        }
     }
 
     [RelayCommand]
@@ -900,11 +951,7 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void OpenReleasesPage()
     {
-        using var _ = Process.Start(new ProcessStartInfo
-        {
-            FileName = UpdateChecker.ReleasesPageUrl,
-            UseShellExecute = true
-        });
+        HandleShellLaunchResult(_shellLauncher.TryOpenUrl(UpdateChecker.ReleasesPageUrl), "打开网页失败");
     }
 
     [RelayCommand]
@@ -928,11 +975,7 @@ public sealed partial class MainViewModel : ObservableObject
                         yesText: "前往下载",
                         noText: "稍后"))
                 {
-                    using var _ = Process.Start(new ProcessStartInfo
-                    {
-                        FileName = result.ReleaseUrl,
-                        UseShellExecute = true
-                    });
+                    HandleShellLaunchResult(_shellLauncher.TryOpenUrl(result.ReleaseUrl), "打开网页失败");
                 }
             }
             else
@@ -961,7 +1004,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task ArchiveUnusedModsAsync()
     {
         if (IsBusy || !IsSc2PathValid) return;
@@ -999,8 +1042,10 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        StarCraftLocator.LaunchGame(Sc2Path);
-        AppendLog("已启动《星际争霸 II》");
+        if (HandleShellLaunchResult(_shellLauncher.TryLaunchGame(Sc2Path), "启动游戏失败"))
+        {
+            AppendLog("已启动《星际争霸 II》");
+        }
     }
 
     public void SetSc2Path(string path)
@@ -1031,7 +1076,7 @@ public sealed partial class MainViewModel : ObservableObject
         await ScanLibraryAsync();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task RemoveLibraryPathAsync(string? folderPath)
     {
         if (string.IsNullOrWhiteSpace(folderPath)) return;
@@ -1044,87 +1089,108 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task ImportDroppedFilesAsync(string[] paths)
     {
-        if (IsBusy) return;
-
-        var classified = PackageImporter.ClassifyDroppedPaths(paths);
-        var filesToImport = new List<string>(classified.PackageFiles);
-        var dirsToImport = new List<string>(classified.PackageDirectories);
-        bool libraryPathsAdded = false;
-
-        if (classified.GeneralDirectories.Count > 0)
+        if (IsBusy)
         {
-            var folderPreview = classified.GeneralDirectories.Count == 1
-                ? $"文件夹「{Path.GetFileName(classified.GeneralDirectories[0])}」"
-                : $"{classified.GeneralDirectories.Count} 个文件夹（如「{Path.GetFileName(classified.GeneralDirectories[0])}」）";
-
-            var choice = AppDialog.AskYesNoCancel(
-                $"检测到{folderPreview}不是单个战役包目录：\n\n" +
-                "• 复制进主库：扫描其中的战役包并复制到主战役库（推荐，不依赖原目录）\n" +
-                "• 添加扫描目录：直接将该目录添加到战役库扫描列表\n" +
-                "• 跳过：忽略这些文件夹",
-                "导入文件夹确认",
-                AppDialogIcon.Question,
-                yesText: "复制进主库",
-                noText: "添加扫描目录",
-                cancelText: "跳过");
-
-            if (choice == MessageBoxResult.Yes)
-            {
-                foreach (var dir in classified.GeneralDirectories)
-                {
-                    var (foundFiles, foundDirs) = PackageImporter.CollectImportableItemsFromDirectory(dir, _shutdownCts.Token);
-                    filesToImport.AddRange(foundFiles);
-                    dirsToImport.AddRange(foundDirs);
-                }
-            }
-            else if (choice == MessageBoxResult.No)
-            {
-                foreach (var dir in classified.GeneralDirectories)
-                {
-                    if (!LibraryPaths.Any(p => p.Equals(dir, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        LibraryPaths.Add(dir);
-                        libraryPathsAdded = true;
-                        AppendLog($"已添加战役库目录: {dir}");
-                    }
-                }
-                if (libraryPathsAdded)
-                {
-                    _settings.LibraryPaths = [.. LibraryPaths];
-                    _settingsService.SaveSettings(_settings);
-                }
-            }
-        }
-
-        if (filesToImport.Count == 0 && dirsToImport.Count == 0)
-        {
-            if (libraryPathsAdded)
-            {
-                await ScanLibraryAsync();
-            }
-            else if (classified.IgnoredCount > 0)
-            {
-                StatusMessage = "未检测到可导入的战役包、Mod 或地图文件";
-            }
-            return;
-        }
-
-        var targetLib = LibraryPaths.FirstOrDefault();
-        if (string.IsNullOrEmpty(targetLib) || !Directory.Exists(targetLib))
-        {
-            AppDialog.ShowInfo("请先在“设置”中添加至少一个战役库目录。", "Koprulu");
-            if (libraryPathsAdded)
-            {
-                await ScanLibraryAsync();
-            }
+            StatusMessage = "当前有任务正在进行，请稍候完成后再拖入导入。";
+            AppendLog(StatusMessage);
             return;
         }
 
         IsBusy = true;
         ProgressPercentage = 0;
-        var progress = CreateProgressReporter();
+        StatusMessage = "正在分析拖入文件...";
+        bool shouldScanAfter = false;
+
         try
         {
+            var classified = await Task.Run(() => PackageImporter.ClassifyDroppedPaths(paths), _shutdownCts.Token);
+            var filesToImport = new List<string>(classified.PackageFiles);
+            var dirsToImport = new List<string>(classified.PackageDirectories);
+            bool libraryPathsAdded = false;
+
+            if (classified.GeneralDirectories.Count > 0)
+            {
+                var folderPreview = classified.GeneralDirectories.Count == 1
+                    ? $"文件夹「{Path.GetFileName(classified.GeneralDirectories[0])}」"
+                    : $"{classified.GeneralDirectories.Count} 个文件夹（如「{Path.GetFileName(classified.GeneralDirectories[0])}」）";
+
+                var choice = AppDialog.AskYesNoCancel(
+                    $"检测到{folderPreview}不是单个战役包目录：\n\n" +
+                    "• 复制进主库：扫描其中的战役包并复制到主战役库（推荐，不依赖原目录）\n" +
+                    "• 添加扫描目录：直接将该目录添加到战役库扫描列表\n" +
+                    "• 跳过：忽略这些文件夹",
+                    "导入文件夹确认",
+                    AppDialogIcon.Question,
+                    yesText: "复制进主库",
+                    noText: "添加扫描目录",
+                    cancelText: "跳过");
+
+                if (choice == MessageBoxResult.Yes)
+                {
+                    StatusMessage = "正在扫描拖入文件夹内的战役包...";
+                    var collected = await Task.Run(() =>
+                    {
+                        var fList = new List<string>();
+                        var dList = new List<string>();
+                        foreach (var dir in classified.GeneralDirectories)
+                        {
+                            var (foundFiles, foundDirs) = PackageImporter.CollectImportableItemsFromDirectory(dir, _shutdownCts.Token);
+                            fList.AddRange(foundFiles);
+                            dList.AddRange(foundDirs);
+                        }
+                        return (fList, dList);
+                    }, _shutdownCts.Token);
+                    filesToImport.AddRange(collected.fList);
+                    dirsToImport.AddRange(collected.dList);
+                }
+                else if (choice == MessageBoxResult.No)
+                {
+                    foreach (var dir in classified.GeneralDirectories)
+                    {
+                        if (!LibraryPaths.Any(p => p.Equals(dir, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            LibraryPaths.Add(dir);
+                            libraryPathsAdded = true;
+                            AppendLog($"已添加战役库目录: {dir}");
+                        }
+                    }
+                    if (libraryPathsAdded)
+                    {
+                        _settings.LibraryPaths = [.. LibraryPaths];
+                        _settingsService.SaveSettings(_settings);
+                    }
+                }
+            }
+
+            if (filesToImport.Count == 0 && dirsToImport.Count == 0)
+            {
+                if (libraryPathsAdded)
+                {
+                    shouldScanAfter = true;
+                }
+                else if (classified.IgnoredCount > 0)
+                {
+                    StatusMessage = "未检测到可导入的战役包、Mod 或地图文件";
+                }
+                else
+                {
+                    StatusMessage = "就绪";
+                }
+                return;
+            }
+
+            var targetLib = LibraryPaths.FirstOrDefault();
+            if (string.IsNullOrEmpty(targetLib) || !Directory.Exists(targetLib))
+            {
+                AppDialog.ShowInfo("请先在“设置”中添加至少一个战役库目录。", "Koprulu");
+                if (libraryPathsAdded)
+                {
+                    shouldScanAfter = true;
+                }
+                return;
+            }
+
+            var progress = CreateProgressReporter();
             var summary = await _importer.ImportAsync(
                 filesToImport,
                 dirsToImport,
@@ -1149,6 +1215,8 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 StatusMessage = "文件夹中未发现可导入的战役包或 Mod";
             }
+
+            shouldScanAfter = true;
         }
         catch (OperationCanceledException)
         {
@@ -1165,7 +1233,35 @@ public sealed partial class MainViewModel : ObservableObject
             IsBusy = false;
         }
 
-        await ScanLibraryAsync();
+        if (shouldScanAfter)
+        {
+            await ScanLibraryAsync();
+        }
+    }
+
+    public void HandleUnexpectedUiError(string context, Exception ex)
+    {
+        AppLogger.WriteLine(_settingsService.LogsDirectory, $"[ERROR] {context}: {ex}");
+        StatusMessage = $"{context}: {ex.Message}";
+        AppendLog(StatusMessage);
+        AppDialog.ShowError($"{context}：\n{ex.Message}", "操作失败");
+    }
+
+    private bool HandleShellLaunchResult(ShellLaunchResult result, string failureTitle)
+    {
+        if (result.Success)
+            return true;
+
+        var msg = result.ErrorMessage ?? "操作未能完成。";
+        StatusMessage = msg;
+        AppendLog(msg);
+
+        if (!result.UserCanceled)
+        {
+            AppDialog.ShowWarning(msg, failureTitle);
+        }
+
+        return false;
     }
 
     private Progress<InstallProgress> CreateProgressReporter() => new(p =>

@@ -52,12 +52,19 @@ public partial class MainWindow : FluentWindow
 
         Loaded += async (_, _) =>
         {
-            SyncSystemThemeWatcher();
-            if (WindowBackdropType != _backdropType)
+            try
             {
-                WindowBackdropType = _backdropType;
+                SyncSystemThemeWatcher();
+                if (WindowBackdropType != _backdropType)
+                {
+                    WindowBackdropType = _backdropType;
+                }
+                await _viewModel.InitializeAsync();
             }
-            await _viewModel.InitializeAsync();
+            catch (Exception ex)
+            {
+                _viewModel.HandleUnexpectedUiError("启动初始化失败", ex);
+            }
         };
         Closing += (_, _) =>
         {
@@ -209,14 +216,21 @@ public partial class MainWindow : FluentWindow
 
     private async void AddLibraryPath_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog
+        try
         {
-            Title = "选择战役包存放目录"
-        };
+            var dialog = new OpenFolderDialog
+            {
+                Title = "选择战役包存放目录"
+            };
 
-        if (dialog.ShowDialog() == true)
+            if (dialog.ShowDialog() == true)
+            {
+                await _viewModel.AddLibraryPathAsync(dialog.FolderName);
+            }
+        }
+        catch (Exception ex)
         {
-            await _viewModel.AddLibraryPathAsync(dialog.FolderName);
+            _viewModel.HandleUnexpectedUiError("添加战役库目录失败", ex);
         }
     }
 
@@ -230,9 +244,16 @@ public partial class MainWindow : FluentWindow
 
     private async void Window_Drop(object sender, DragEventArgs e)
     {
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
+        try
         {
-            await _viewModel.ImportDroppedFilesAsync(files);
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
+            {
+                await _viewModel.ImportDroppedFilesAsync(files);
+            }
+        }
+        catch (Exception ex)
+        {
+            _viewModel.HandleUnexpectedUiError("拖放导入失败", ex);
         }
     }
 
@@ -240,7 +261,8 @@ public partial class MainWindow : FluentWindow
     {
         if (e.AddedItems.Count > 0 && e.RemovedItems.Count > 0)
         {
-            _viewModel.PersistLauncherSelection();
+            var info = (sender as FrameworkElement)?.DataContext as ActiveLauncherCampaignInfo;
+            _viewModel.PersistLauncherSelection(info);
         }
     }
 }
