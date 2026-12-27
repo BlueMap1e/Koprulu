@@ -1202,6 +1202,26 @@ public sealed class KopruluTests : IDisposable
         File.SetLastWriteTimeUtc(newSave, DateTime.UtcNow);
 
         Assert.Equal(acc2Saves, StarCraftLocator.ResolveSavesDirectory(docs));
+
+        // Root offline/Switcher Saves folder with newer .SC2Save -> takes precedence
+        var rootSaves = Path.Combine(docs, "StarCraft II", "Saves");
+        var rootMultiSaves = Path.Combine(rootSaves, "Multiplayer");
+        Directory.CreateDirectory(rootMultiSaves);
+        var offlineSave = Path.Combine(rootMultiSaves, "switcher_latest.SC2Save");
+        File.WriteAllText(offlineSave, "offline");
+        File.SetLastWriteTimeUtc(offlineSave, DateTime.UtcNow.AddMinutes(5));
+
+        Assert.Equal(rootSaves, StarCraftLocator.ResolveSavesDirectory(docs));
+    }
+
+    [Fact]
+    public void StarCraftLocator_ResolvesRootOfflineSavesWithoutAccounts()
+    {
+        var docs = Path.Combine(_tempRoot, "DocsOfflineOnly");
+        var rootSaves = Path.Combine(docs, "StarCraft II", "Saves");
+        Directory.CreateDirectory(rootSaves);
+
+        Assert.Equal(rootSaves, StarCraftLocator.ResolveSavesDirectory(docs));
     }
 
     [Fact]

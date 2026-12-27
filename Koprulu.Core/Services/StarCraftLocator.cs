@@ -96,12 +96,20 @@ public static class StarCraftLocator
             return null;
 
         var sc2Docs = Path.Combine(docs, "StarCraft II");
+        if (!Directory.Exists(sc2Docs))
+            return null;
+
         var accountsDir = Path.Combine(sc2Docs, "Accounts");
-        if (Directory.Exists(accountsDir))
+        var rootSaves = Path.Combine(sc2Docs, "Saves");
+
+        try
         {
-            try
+            var saveCandidates = new List<string>();
+            if (Directory.Exists(rootSaves))
+                saveCandidates.Add(rootSaves);
+
+            if (Directory.Exists(accountsDir))
             {
-                var saveCandidates = new List<string>();
                 foreach (var accountDir in Directory.EnumerateDirectories(accountsDir))
                 {
                     var directSaves = Path.Combine(accountDir, "Saves");
@@ -115,38 +123,36 @@ public static class StarCraftLocator
                             saveCandidates.Add(toonSaves);
                     }
                 }
-
-                if (saveCandidates.Count == 1)
-                    return saveCandidates[0];
-
-                if (saveCandidates.Count > 1)
-                {
-                    var best = saveCandidates
-                        .Select(dir => new
-                        {
-                            Dir = dir,
-                            LatestSaveUtc = Directory.EnumerateFiles(dir, "*.SC2Save", SearchOption.AllDirectories)
-                                .Select(f => File.GetLastWriteTimeUtc(f))
-                                .DefaultIfEmpty(DateTime.MinValue)
-                                .Max(),
-                            DirMtimeUtc = Directory.GetLastWriteTimeUtc(dir)
-                        })
-                        .OrderByDescending(x => x.LatestSaveUtc)
-                        .ThenByDescending(x => x.DirMtimeUtc)
-                        .First();
-
-                    return best.Dir;
-                }
             }
-            catch
+
+            if (saveCandidates.Count == 1)
+                return saveCandidates[0];
+
+            if (saveCandidates.Count > 1)
             {
-                // Fall back to Accounts root
-            }
+                var best = saveCandidates
+                    .Select(dir => new
+                    {
+                        Dir = dir,
+                        LatestSaveUtc = Directory.EnumerateFiles(dir, "*.SC2Save", SearchOption.AllDirectories)
+                            .Select(f => File.GetLastWriteTimeUtc(f))
+                            .DefaultIfEmpty(DateTime.MinValue)
+                            .Max(),
+                        DirMtimeUtc = Directory.GetLastWriteTimeUtc(dir)
+                    })
+                    .OrderByDescending(x => x.LatestSaveUtc)
+                    .ThenByDescending(x => x.DirMtimeUtc)
+                    .First();
 
-            return accountsDir;
+                return best.Dir;
+            }
+        }
+        catch
+        {
+            // Fall back to Accounts or StarCraft II documents root
         }
 
-        return Directory.Exists(sc2Docs) ? sc2Docs : null;
+        return Directory.Exists(accountsDir) ? accountsDir : sc2Docs;
     }
 
     public static bool IsStarCraftRunning()
