@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Koprulu.Core\Koprulu.Core.csproj" />
+    <ProjectReference Include="..\Koprulu.App\Koprulu.App.csproj" />
   </ItemGroup>
 
 </Project>

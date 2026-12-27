@@ -74,70 +74,30 @@ public sealed class PackageImporter
     {
         var files = new List<string>();
         var dirs = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (Directory.Exists(rootDirectory))
         {
-            CollectRecursive(rootDirectory, isRoot: true, seen, files, dirs, ct);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var modFiles = new List<string>();
+            var mapFiles = new List<string>();
+            var archiveFiles = new List<string>();
+
+            PackageScanner.CollectScanTargets(
+                rootDirectory,
+                isRoot: true,
+                seen,
+                dirs,
+                modFiles,
+                mapFiles,
+                archiveFiles,
+                ct);
+
+            files.AddRange(archiveFiles);
+            files.AddRange(modFiles);
+            files.AddRange(mapFiles);
         }
 
         return (files, dirs);
-    }
-
-    private static void CollectRecursive(
-        string dirPath,
-        bool isRoot,
-        HashSet<string> seen,
-        List<string> files,
-        List<string> dirs,
-        CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-
-        if (!isRoot && PackageScanner.IsUnpackedPackageDirectory(dirPath))
-        {
-            if (seen.Add(dirPath))
-                dirs.Add(dirPath);
-            return;
-        }
-
-        IEnumerable<string> dirFiles;
-        try
-        {
-            dirFiles = Directory.EnumerateFiles(dirPath, "*", SearchOption.TopDirectoryOnly);
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
-        {
-            return;
-        }
-
-        foreach (var file in dirFiles)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (PathSafety.IsReparsePoint(file))
-                continue;
-            if (PackageScanner.IsSupportedPackageFile(file) && seen.Add(file))
-            {
-                files.Add(file);
-            }
-        }
-
-        IEnumerable<string> subDirs;
-        try
-        {
-            subDirs = Directory.EnumerateDirectories(dirPath, "*", SearchOption.TopDirectoryOnly);
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
-        {
-            return;
-        }
-
-        foreach (var sub in subDirs)
-        {
-            if (PathSafety.IsReparsePoint(sub))
-                continue;
-            CollectRecursive(sub, isRoot: false, seen, files, dirs, ct);
-        }
     }
 
     public async Task<ImportSummary> ImportAsync(

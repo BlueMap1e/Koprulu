@@ -994,17 +994,19 @@ public sealed class KopruluTests : IDisposable
     }
 
     [Fact]
-    public void ActiveLauncherCampaignInfo_RaisesPropertyChangedOnEntryMapUpdate()
+    public void LauncherCampaignItemViewModel_RaisesPropertyChangedOnEntryMapUpdate()
     {
-        var info = new ActiveLauncherCampaignInfo { LauncherMapRelativePath = @"mod\a.SC2Map" };
+        var model = new ActiveLauncherCampaignInfo { LauncherMapRelativePath = @"mod\a.SC2Map" };
+        var vm = new Koprulu.App.ViewModels.LauncherCampaignItemViewModel(model);
         var changedProps = new List<string?>();
-        info.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName);
+        vm.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName);
 
-        info.LauncherMapRelativePath = @"mod\a.SC2Map";
+        vm.LauncherMapRelativePath = @"mod\a.SC2Map";
         Assert.Empty(changedProps);
 
-        info.LauncherMapRelativePath = @"mod\b.SC2Map";
-        Assert.Single(changedProps, nameof(ActiveLauncherCampaignInfo.LauncherMapRelativePath));
+        vm.LauncherMapRelativePath = @"mod\b.SC2Map";
+        Assert.Single(changedProps, nameof(Koprulu.App.ViewModels.LauncherCampaignItemViewModel.LauncherMapRelativePath));
+        Assert.Equal(@"mod\b.SC2Map", model.LauncherMapRelativePath);
     }
 
     [Fact]

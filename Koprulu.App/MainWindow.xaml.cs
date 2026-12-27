@@ -1,13 +1,7 @@
 ﻿using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Media3D;
 using Koprulu.App.ViewModels;
 using Koprulu.Core.Models;
-using Microsoft.Win32;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
 
@@ -40,7 +34,7 @@ public partial class MainWindow : FluentWindow
             {
                 SyncNavRadioButtons();
             }
-            else if (e.PropertyName == nameof(MainViewModel.ThemeModeIndex))
+            else if (e.PropertyName == nameof(MainViewModel.ThemeMode))
             {
                 SyncSystemThemeWatcher();
                 if (WindowBackdropType != _backdropType)
@@ -170,69 +164,9 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    private void LogContainer_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (LogsListBox.SelectedIndex < 0 || e.OriginalSource is not DependencyObject source)
-            return;
-
-        if (ItemsControl.ContainerFromElement(LogsListBox, source) is ListBoxItem)
-            return;
-
-        if (FindAncestor<ScrollBar>(source) != null)
-            return;
-
-        LogsListBox.UnselectAll();
-    }
-
-    private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
-    {
-        while (current != null)
-        {
-            if (current is T match)
-                return match;
-            current = current is Visual or Visual3D
-                ? VisualTreeHelper.GetParent(current)
-                : LogicalTreeHelper.GetParent(current);
-        }
-        return null;
-    }
-
     private void NavOverview_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedNavIndex = 0;
     private void NavLibrary_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedNavIndex = 1;
     private void NavSettings_Click(object sender, RoutedEventArgs e) => _viewModel.SelectedNavIndex = 2;
-
-    private void BrowseSc2Path_Click(object sender, RoutedEventArgs e)
-    {
-        var dialog = new OpenFolderDialog
-        {
-            Title = "选择《星际争霸 II》根目录（包含 StarCraft II.exe）"
-        };
-
-        if (dialog.ShowDialog() == true)
-        {
-            _viewModel.SetSc2Path(dialog.FolderName);
-        }
-    }
-
-    private async void AddLibraryPath_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var dialog = new OpenFolderDialog
-            {
-                Title = "选择战役包存放目录"
-            };
-
-            if (dialog.ShowDialog() == true)
-            {
-                await _viewModel.AddLibraryPathAsync(dialog.FolderName);
-            }
-        }
-        catch (Exception ex)
-        {
-            _viewModel.HandleUnexpectedUiError("添加战役库目录失败", ex);
-        }
-    }
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
@@ -254,15 +188,6 @@ public partial class MainWindow : FluentWindow
         catch (Exception ex)
         {
             _viewModel.HandleUnexpectedUiError("拖放导入失败", ex);
-        }
-    }
-
-    private void LauncherMapCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
-    {
-        if (e.AddedItems.Count > 0 && e.RemovedItems.Count > 0)
-        {
-            var info = (sender as FrameworkElement)?.DataContext as ActiveLauncherCampaignInfo;
-            _viewModel.PersistLauncherSelection(info);
         }
     }
 }
