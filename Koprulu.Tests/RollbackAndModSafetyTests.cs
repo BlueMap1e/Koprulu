@@ -263,7 +263,8 @@ public sealed class RollbackAndModSafetyTests : IDisposable
         }
 
         var archivePath = Path.Combine(_tempRoot, fileName);
-        var sevenZip = SevenZipClient.EnsureToolExtracted();
+        var client = new SevenZipClient(Path.Combine(_tempRoot, "tools"));
+        var sevenZip = client.EnsureToolExtracted();
         var psi = new ProcessStartInfo
         {
             FileName = sevenZip,

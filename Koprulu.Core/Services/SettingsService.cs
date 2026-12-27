@@ -64,7 +64,7 @@ public sealed class SettingsService
     {
         Directory.CreateDirectory(_appDataDir);
         var json = JsonSerializer.Serialize(settings, JsonOptions);
-        File.WriteAllText(_settingsPath, json);
+        AtomicFileWriter.WriteAllTextAtomic(_settingsPath, json);
     }
 
     public Dictionary<CampaignType, ActiveCampaignInfo> LoadActiveState()
@@ -90,7 +90,7 @@ public sealed class SettingsService
     {
         Directory.CreateDirectory(_appDataDir);
         var json = JsonSerializer.Serialize(state, JsonOptions);
-        File.WriteAllText(_statePath, json);
+        AtomicFileWriter.WriteAllTextAtomic(_statePath, json);
     }
 
     private void BackupCorruptedFile(string path, Exception ex)

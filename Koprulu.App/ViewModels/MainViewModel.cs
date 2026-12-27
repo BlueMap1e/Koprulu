@@ -47,9 +47,10 @@ public sealed partial class ActiveCampaignCardViewModel : ObservableObject
 public sealed partial class MainViewModel : ObservableObject
 {
     private readonly SettingsService _settingsService = new();
+    private readonly ISevenZipService _sevenZip;
     private readonly PackageScanner _scanner;
     private readonly PackageImporter _importer = new();
-    private readonly CampaignInstaller _installer = new();
+    private readonly CampaignInstaller _installer;
     private readonly IShellLauncher _shellLauncher;
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly Wpf.Ui.Controls.WindowBackdropType _backdropType;
@@ -143,7 +144,9 @@ public sealed partial class MainViewModel : ObservableObject
     {
         _backdropType = backdropType;
         _shellLauncher = shellLauncher ?? new ShellLauncher();
-        _scanner = new PackageScanner(Path.Combine(_settingsService.DataDirectory, "scan_cache.json"));
+        _sevenZip = new SevenZipClient(_settingsService.StoragePaths.ToolsDirectory);
+        _scanner = new PackageScanner(Path.Combine(_settingsService.DataDirectory, "scan_cache.json"), _sevenZip);
+        _installer = new CampaignInstaller(_sevenZip);
         LoadConfiguration();
     }
 

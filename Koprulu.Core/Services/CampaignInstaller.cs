@@ -4,6 +4,13 @@ namespace Koprulu.Core.Services;
 
 public sealed class CampaignInstaller
 {
+    private readonly ISevenZipService _sevenZip;
+
+    public CampaignInstaller(ISevenZipService? sevenZipService = null)
+    {
+        _sevenZip = sevenZipService ?? new SevenZipClient();
+    }
+
     private static readonly HashSet<string> ProtectedCampaignSubdirs = new(StringComparer.OrdinalIgnoreCase)
     {
         "swarm", "void", "voidprologue", "nova"
@@ -870,7 +877,7 @@ public sealed class CampaignInstaller
         return new DeployResult([], [.. installedMaps]);
     }
 
-    private static string ExtractArchiveToStaging(
+    private string ExtractArchiveToStaging(
         string archivePath,
         string sc2RootPath,
         IProgress<InstallProgress>? progress,
@@ -883,12 +890,12 @@ public sealed class CampaignInstaller
             progress?.Report(new InstallProgress { Percentage = 18, Message = "正在使用 7-Zip 解压归档..." });
             var extractProgress = progress == null
                 ? null
-                : new Progress<int>(pct => progress.Report(new InstallProgress
+                : new SynchronousProgress<int>(pct => progress.Report(new InstallProgress
                 {
                     Percentage = 18 + 0.47 * pct,
                     Message = $"正在解压归档 ({pct}%)..."
                 }));
-            SevenZipClient.ExtractAll(archivePath, stagingDir, ct, extractProgress, archivePassword);
+            _sevenZip.ExtractAll(archivePath, stagingDir, ct, extractProgress, archivePassword);
             return stagingDir;
         }
         catch

@@ -52,11 +52,12 @@ public sealed class PathSafetyAndSecurityTests : IDisposable
     {
         var dummyArchive = Path.Combine(_tempRoot, "dummy.zip");
         File.WriteAllText(dummyArchive, "not-invoked");
+        var client = new SevenZipClient(Path.Combine(_tempRoot, "tools"));
 
-        Assert.Throws<InvalidOperationException>(() => SevenZipClient.ReadEntryBytes(dummyArchive, "@listfile.txt"));
-        Assert.Throws<InvalidOperationException>(() => SevenZipClient.ReadEntryBytes(dummyArchive, "@sub/metadata.txt"));
-        Assert.Throws<InvalidOperationException>(() => SevenZipClient.ReadEntryBytes(dummyArchive, "*.txt"));
-        Assert.Throws<InvalidOperationException>(() => SevenZipClient.ReadEntryBytes(dummyArchive, "meta?.txt"));
+        Assert.Throws<InvalidOperationException>(() => client.ReadEntryBytes(dummyArchive, "@listfile.txt"));
+        Assert.Throws<InvalidOperationException>(() => client.ReadEntryBytes(dummyArchive, "@sub/metadata.txt"));
+        Assert.Throws<InvalidOperationException>(() => client.ReadEntryBytes(dummyArchive, "*.txt"));
+        Assert.Throws<InvalidOperationException>(() => client.ReadEntryBytes(dummyArchive, "meta?.txt"));
     }
 
     [Fact]

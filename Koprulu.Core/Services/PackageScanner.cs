@@ -19,15 +19,17 @@ public sealed partial class PackageScanner
     };
 
     private readonly string? _cacheFilePath;
+    private readonly ISevenZipService _sevenZip;
     private readonly Lock _cacheLock = new();
     private Dictionary<string, CachedArchiveRecord> _archiveCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _cacheLoaded;
 
     public ScanSummary? LastScanSummary { get; private set; }
 
-    public PackageScanner(string? cacheFilePath = null)
+    public PackageScanner(string? cacheFilePath = null, ISevenZipService? sevenZipService = null)
     {
         _cacheFilePath = cacheFilePath;
+        _sevenZip = sevenZipService ?? new SevenZipClient();
     }
     public static readonly string[] SupportedArchiveExtensions = [".zip", ".7z", ".rar"];
 
@@ -152,7 +154,7 @@ public sealed partial class PackageScanner
                     new ParallelOptions { MaxDegreeOfParallelism = maxParallelism, CancellationToken = ct },
                     item =>
                     {
-                        var pkg = InspectArchive(item.Path, ct);
+                        var pkg = InspectArchive(item.Path, _sevenZip, ct);
                         inspectedBag.Add((item.Path, item.SizeBytes, item.LastWriteUtcTicks, pkg));
                     });
 
@@ -330,23 +332,29 @@ public sealed partial class PackageScanner
         return false;
     }
 
-    public static CampaignPackage? InspectArchive(string archivePath, CancellationToken ct = default)
+    public static CampaignPackage? InspectArchive(string archivePath, CancellationToken ct = default) =>
+        InspectArchive(archivePath, new SevenZipClient(), ct);
+
+    public static CampaignPackage? InspectArchive(
+        string archivePath,
+        ISevenZipService sevenZip,
+        CancellationToken ct = default)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
             var fileInfo = new FileInfo(archivePath);
-            var guessedPassword = SevenZipClient.GuessPasswordFromFileName(archivePath);
-            SevenZipClient.ArchiveListing listing;
+            var guessedPassword = sevenZip.GuessPassword(archivePath);
+            ArchiveListing listing;
             string? listingPassword = null;
 
             try
             {
-                listing = SevenZipClient.ListArchive(archivePath, ct: ct);
+                listing = sevenZip.ListArchive(archivePath, ct: ct);
             }
             catch (ArchivePasswordException) when (!string.IsNullOrEmpty(guessedPassword))
             {
-                listing = SevenZipClient.ListArchive(archivePath, guessedPassword, ct);
+                listing = sevenZip.ListArchive(archivePath, guessedPassword, ct);
                 listingPassword = guessedPassword;
             }
 
@@ -359,8 +367,8 @@ public sealed partial class PackageScanner
             var metadataPath = PayloadPathHelper.FindPackageMetadataPath(entryNames);
             if (metadataPath != null)
             {
-                var bytes = SevenZipClient.ReadEntryBytes(archivePath, metadataPath, listingPassword ?? guessedPassword, ct)
-                            ?? SevenZipClient.ReadEntryBytes(archivePath, metadataPath, ct: ct);
+                var bytes = sevenZip.ReadEntryBytes(archivePath, metadataPath, listingPassword ?? guessedPassword, ct)
+                            ?? sevenZip.ReadEntryBytes(archivePath, metadataPath, ct: ct);
                 if (bytes != null)
                 {
                     metadataText = DecodeTextSmart(bytes);
@@ -945,9 +953,7 @@ public sealed partial class PackageScanner
                 Entries = _archiveCache
             };
             var json = JsonSerializer.Serialize(store, CacheJsonOptions);
-            var tmpPath = $"{_cacheFilePath}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(tmpPath, json, Encoding.UTF8);
-            File.Move(tmpPath, _cacheFilePath, overwrite: true);
+            AtomicFileWriter.WriteAllTextAtomic(_cacheFilePath, json, Encoding.UTF8);
         }
         catch
         {

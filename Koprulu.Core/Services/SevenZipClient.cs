@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -10,17 +11,13 @@ namespace Koprulu.Core.Services;
 /// share native support for legacy GBK/CP936 filenames, Info-ZIP 0x7075 extra fields,
 /// RAR5, and solid LZMA2 archives.
 /// </summary>
-internal static partial class SevenZipClient
+public sealed partial class SevenZipClient : ISevenZipService
 {
-    internal sealed record ArchiveListing(List<string> FilePaths, bool IsEncrypted);
-
     [GeneratedRegex(@"(?:解压)?(?:密码|口令)\s*[:：=]?\s*([A-Za-z0-9_.\-@!#]{1,24})", RegexOptions.IgnoreCase)]
     private static partial Regex ChinesePasswordRegex();
 
     [GeneratedRegex(@"(?:^|[\s_\-\[\(（])(?:pwd|pass|pw|password)\s*[:：=]?\s*([A-Za-z0-9_.\-@!#]{1,24})", RegexOptions.IgnoreCase)]
     private static partial Regex EnglishPasswordRegex();
-    private static readonly Lock ToolLock = new();
-    private static string? _cachedExePath;
 
     private static readonly (string ResourceName, string FileName)[] EmbeddedFiles =
     [
@@ -30,21 +27,32 @@ internal static partial class SevenZipClient
         ("Koprulu.Core.Assets.7zip.readme.txt", "readme.txt")
     ];
 
-    public static string EnsureToolExtracted()
+    private readonly string? _explicitToolsDirectory;
+    private readonly Lock _toolLock = new();
+    private string? _cachedExePath;
+
+    public SevenZipClient(string? toolsDirectory = null)
     {
-        lock (ToolLock)
+        _explicitToolsDirectory = string.IsNullOrWhiteSpace(toolsDirectory)
+            ? null
+            : Path.GetFullPath(toolsDirectory);
+    }
+
+    public string EnsureToolExtracted()
+    {
+        lock (_toolLock)
         {
             if (!string.IsNullOrEmpty(_cachedExePath) && File.Exists(_cachedExePath))
                 return _cachedExePath;
 
-            var primaryDir = AppStoragePaths.Resolve().ToolsDirectory;
+            var primaryDir = _explicitToolsDirectory ?? AppStoragePaths.Resolve().ToolsDirectory;
 
             try
             {
                 _cachedExePath = ExtractToolsToDirectory(primaryDir);
                 return _cachedExePath;
             }
-            catch
+            catch when (_explicitToolsDirectory == null)
             {
                 var fallbackDir = Path.Combine(Path.GetTempPath(), "Koprulu", "tools", "7zip-2409");
                 _cachedExePath = ExtractToolsToDirectory(fallbackDir);
@@ -55,26 +63,74 @@ internal static partial class SevenZipClient
 
     private static string ExtractToolsToDirectory(string targetDir)
     {
-        Directory.CreateDirectory(targetDir);
-        var assembly = Assembly.GetExecutingAssembly();
+        var fullTargetDir = Path.GetFullPath(targetDir);
+        Directory.CreateDirectory(fullTargetDir);
 
-        foreach (var (resourceName, fileName) in EmbeddedFiles)
+        var dirHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fullTargetDir.ToLowerInvariant())))[..16];
+        using var mutex = new Mutex(initiallyOwned: false, $@"Local\Koprulu_7zExtract_{dirHash}");
+        bool acquired = false;
+        try
         {
-            using var resStream = assembly.GetManifestResourceStream(resourceName)
-                ?? throw new InvalidOperationException($"未找到内嵌资源: {resourceName}");
+            try
+            {
+                acquired = mutex.WaitOne(TimeSpan.FromSeconds(15));
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
 
-            var destPath = Path.Combine(targetDir, fileName);
-            if (File.Exists(destPath) && new FileInfo(destPath).Length == resStream.Length)
-                continue;
+            if (!acquired)
+                throw new TimeoutException($"等待 7-Zip 工具目录锁超时: {fullTargetDir}");
 
-            using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.Read);
-            resStream.CopyTo(fs);
+            var assembly = Assembly.GetExecutingAssembly();
+            foreach (var (resourceName, fileName) in EmbeddedFiles)
+            {
+                using var resStream = assembly.GetManifestResourceStream(resourceName)
+                    ?? throw new InvalidOperationException($"未找到内嵌资源: {resourceName}");
+
+                using var ms = new MemoryStream();
+                resStream.CopyTo(ms);
+                var expectedBytes = ms.ToArray();
+                var expectedSha256 = SHA256.HashData(expectedBytes);
+
+                var destPath = Path.Combine(fullTargetDir, fileName);
+                if (IsExistingFileValid(destPath, expectedBytes.Length, expectedSha256))
+                    continue;
+
+                AtomicFileWriter.WriteBytesAtomic(destPath, expectedBytes);
+            }
+
+            return Path.Combine(fullTargetDir, "7z.exe");
         }
-
-        return Path.Combine(targetDir, "7z.exe");
+        finally
+        {
+            if (acquired)
+            {
+                try { mutex.ReleaseMutex(); } catch { /* ignore */ }
+            }
+        }
     }
 
-    public static ArchiveListing ListArchive(string archivePath, string? password = null, CancellationToken ct = default)
+    private static bool IsExistingFileValid(string path, int expectedLength, byte[] expectedSha256)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length != expectedLength)
+                return false;
+
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var actualHash = SHA256.HashData(fs);
+            return actualHash.AsSpan().SequenceEqual(expectedSha256);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public ArchiveListing ListArchive(string archivePath, string? password = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var exe = EnsureToolExtracted();
@@ -106,7 +162,7 @@ internal static partial class SevenZipClient
         return ParseSltListing(stdout);
     }
 
-    public static byte[]? ReadEntryBytes(string archivePath, string entryPath, string? password = null, CancellationToken ct = default)
+    public byte[]? ReadEntryBytes(string archivePath, string entryPath, string? password = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         PathSafety.ValidateSevenZipEntryArgument(entryPath);
@@ -129,7 +185,7 @@ internal static partial class SevenZipClient
         return proc.ExitCode == 0 ? ms.ToArray() : null;
     }
 
-    public static void ExtractAll(
+    public void ExtractAll(
         string archivePath,
         string destinationDir,
         CancellationToken ct = default,
@@ -167,6 +223,8 @@ internal static partial class SevenZipClient
 
         PathSafety.EnsureDirectoryTreeHasNoReparsePoints(destinationDir, ct);
     }
+
+    public string? GuessPassword(string archivePath) => GuessPasswordFromFileName(archivePath);
 
     public static string? GuessPasswordFromFileName(string archivePath)
     {
