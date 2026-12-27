@@ -46,6 +46,10 @@ public sealed class CampaignPathMapperTests : IDisposable
         var listing = SevenZipClient.ParseSltListing(sample);
         Assert.True(listing.IsEncrypted);
         Assert.Equal(["Maps/campaign/thanson01.SC2Map", "Mods/MyMod.SC2Mod/Base.SC2Data"], listing.FilePaths);
+
+        var crlfListing = SevenZipClient.ParseSltListing(sample.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+        Assert.True(crlfListing.IsEncrypted);
+        Assert.Equal(["Maps/campaign/thanson01.SC2Map", "Mods/MyMod.SC2Mod/Base.SC2Data"], crlfListing.FilePaths);
     }
 
     [Fact]

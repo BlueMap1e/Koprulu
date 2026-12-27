@@ -385,7 +385,7 @@ public sealed partial class SevenZipClient : ISevenZipService
         string? currentPath = null;
         bool isFolder = false;
 
-        foreach (var rawLine in sltOutput.Split(['\r', '\n']))
+        foreach (var rawLine in sltOutput.Split(["\r\n", "\n", "\r"], StringSplitOptions.None))
         {
             if (string.IsNullOrWhiteSpace(rawLine))
             {
