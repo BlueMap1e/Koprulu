@@ -142,18 +142,25 @@ internal static class CampaignInstallExecutors
             else if (modPackage.IsDirectory && modPackage.SourcePath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
             {
                 var modName = Path.GetFileName(modPackage.SourcePath);
-                CampaignPathMapper.CleanConflictingPayloadTarget(modsRoot, modName, isFolderPayload: true, tx);
                 var files = PathSafety.EnumerateFilesSkippingReparsePoints(modPackage.SourcePath, ct);
-                for (int i = 0; i < files.Count; i++)
+                if (files.Count > 0)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    var file = files[i];
-                    progress?.Report(new InstallProgress { Percentage = 20 + 75.0 * (i + 1) / Math.Max(1, files.Count), Message = $"正在部署 Mod: {Path.GetFileName(file)}" });
-                    var rel = Path.GetRelativePath(modPackage.SourcePath, file);
-                    var destPath = PathSafety.CombineUnderRoot(modsRoot, Path.Combine(modName, rel));
-                    CampaignFileOps.CopyFileOverwrite(file, destPath, tx);
+                    CampaignPathMapper.CleanConflictingPayloadTarget(modsRoot, modName, isFolderPayload: true, tx);
+                    for (int i = 0; i < files.Count; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var file = files[i];
+                        progress?.Report(new InstallProgress { Percentage = 20 + 75.0 * (i + 1) / files.Count, Message = $"正在部署 Mod: {Path.GetFileName(file)}" });
+                        var rel = Path.GetRelativePath(modPackage.SourcePath, file);
+                        var destPath = PathSafety.CombineUnderRoot(modsRoot, Path.Combine(modName, rel));
+                        CampaignFileOps.CopyFileOverwrite(file, destPath, tx);
+                    }
+                    installedMods = [modName];
                 }
-                installedMods = [modName];
+                else
+                {
+                    installedMods = [];
+                }
             }
             else
             {

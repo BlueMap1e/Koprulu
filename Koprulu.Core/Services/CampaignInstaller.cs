@@ -128,13 +128,13 @@ public sealed class CampaignInstaller
         IEnumerable<string>? protectedMods = null,
         string? archivePassword = null,
         Func<CampaignPackage, CampaignType?>? campaignResolver = null,
-        Func<CampaignPackage, bool>? partialPatchDecider = null,
+        Func<CampaignPackage, Task<bool?>>? partialPatchDecider = null,
         bool allowWhenGameRunning = false)
     {
         if (!StarCraftLocator.IsValidStarCraftDirectory(sc2RootPath))
             throw new DirectoryNotFoundException($"无效的星际争霸 II 目录: {sc2RootPath}");
 
-        return await Task.Run(() =>
+        return await Task.Run(async () =>
         {
             EnsureGameNotRunning(allowWhenGameRunning);
             progress?.Report(new InstallProgress { Percentage = 5, Message = "正在校验游戏目录..." });
@@ -147,7 +147,7 @@ public sealed class CampaignInstaller
                 if (PathSafety.EnumerateFilesSkippingReparsePoints(stagingDir, ct).Count == 0)
                     throw new InvalidOperationException("压缩包中未包含任何有效文件，已保留原有战役。");
 
-                var inspected = ArchiveInspector.InspectDirectory(stagingDir)
+                var inspected = ArchiveInspector.InspectDirectory(stagingDir, sourcePathHint: pendingPackage.SourcePath)
                     ?? throw new InvalidOperationException("无法识别加密压缩包内容：未包含有效的 .SC2Map 或 .SC2Mod。");
 
                 var effectiveCampaign = pendingPackage.Campaign != CampaignType.Unknown
@@ -191,7 +191,16 @@ public sealed class CampaignInstaller
                 if (resolved.Campaign == CampaignType.Unknown)
                     throw new InvalidOperationException("无法确定该解密战役包的所属战役，请先在战役库中指定战役分类。");
 
-                bool preserveExistingMaps = resolved.IsPartialCampaignWarning && (partialPatchDecider?.Invoke(resolved) ?? false);
+                bool preserveExistingMaps = false;
+                if (resolved.IsPartialCampaignWarning && partialPatchDecider != null)
+                {
+                    var decision = await partialPatchDecider(resolved).ConfigureAwait(false);
+                    if (decision is null)
+                        throw new OperationCanceledException("已取消本次局部地图补丁安装。");
+
+                    preserveExistingMaps = decision.Value;
+                }
+
                 var active = CampaignInstallExecutors.ExecuteCampaignSlotTransaction(
                     _manifestStore, stagingDir, resolved, sc2RootPath, currentActiveState, progress, ct, protectedMods, preserveExistingMaps, moveFromStaging: true);
                 return new PendingEncryptedInstallResult(resolved, ActiveCampaign: active);

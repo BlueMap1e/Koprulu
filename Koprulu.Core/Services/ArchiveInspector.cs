@@ -126,11 +126,13 @@ internal static class ArchiveInspector
         }
     }
 
-    public static CampaignPackage? InspectDirectory(string dirPath)
+    public static CampaignPackage? InspectDirectory(string dirPath, string? sourcePathHint = null)
     {
         try
         {
             var dirInfo = new DirectoryInfo(dirPath);
+            var effectiveSourcePath = !string.IsNullOrWhiteSpace(sourcePathHint) ? sourcePathHint : dirPath;
+            var effectiveIsDirectory = string.IsNullOrWhiteSpace(sourcePathHint) || Directory.Exists(effectiveSourcePath);
             var relativeEntries = PathSafety.EnumerateFilesSkippingReparsePoints(dirPath)
                 .Select(f => Path.GetRelativePath(dirPath, f).Replace('\\', '/'))
                 .ToList();
@@ -140,8 +142,8 @@ internal static class ArchiveInspector
             {
                 var metadataText = MetadataParser.DecodeTextSmart(File.ReadAllBytes(Path.Combine(dirPath, metadataRel.Replace('/', Path.DirectorySeparatorChar))));
                 return CampaignClassifier.BuildCcmPackage(
-                    sourcePath: dirPath,
-                    isDirectory: true,
+                    sourcePath: effectiveSourcePath,
+                    isDirectory: effectiveIsDirectory,
                     sizeBytes: 0,
                     lastModified: dirInfo.LastWriteTime,
                     metadataText: metadataText,
@@ -200,8 +202,8 @@ internal static class ArchiveInspector
             }
 
             return CampaignClassifier.BuildStandardPackage(
-                sourcePath: dirPath,
-                isDirectory: true,
+                sourcePath: effectiveSourcePath,
+                isDirectory: effectiveIsDirectory,
                 sizeBytes: 0,
                 lastModified: dirInfo.LastWriteTime,
                 entryPaths: relativeEntries);

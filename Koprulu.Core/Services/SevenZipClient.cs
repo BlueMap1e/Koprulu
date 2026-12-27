@@ -144,6 +144,7 @@ public sealed partial class SevenZipClient : ISevenZipService
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
         proc.WaitForExit();
+        WaitForStreamTasks(stdoutTask, stderrTask, ct);
         ct.ThrowIfCancellationRequested();
 
         var stdout = stdoutTask.GetAwaiter().GetResult();
@@ -178,9 +179,8 @@ public sealed partial class SevenZipClient : ISevenZipService
         var copyTask = proc.StandardOutput.BaseStream.CopyToAsync(ms);
         var stderrTask = proc.StandardError.ReadToEndAsync();
         proc.WaitForExit();
+        WaitForStreamTasks(copyTask, stderrTask, ct);
         ct.ThrowIfCancellationRequested();
-        copyTask.GetAwaiter().GetResult();
-        _ = stderrTask.GetAwaiter().GetResult();
 
         return proc.ExitCode == 0 ? ms.ToArray() : null;
     }
@@ -205,6 +205,7 @@ public sealed partial class SevenZipClient : ISevenZipService
         var stdoutTask = ReadStdoutWithProgressAsync(proc.StandardOutput, extractPercentageProgress);
         var stderrTask = proc.StandardError.ReadToEndAsync();
         proc.WaitForExit();
+        WaitForStreamTasks(stdoutTask, stderrTask, ct);
         ct.ThrowIfCancellationRequested();
 
         var stdout = stdoutTask.GetAwaiter().GetResult();
@@ -241,6 +242,18 @@ public sealed partial class SevenZipClient : ISevenZipService
             return en.Groups[1].Value;
 
         return null;
+    }
+
+    private static void WaitForStreamTasks(Task first, Task second, CancellationToken ct)
+    {
+        try
+        {
+            Task.WhenAll(first, second).GetAwaiter().GetResult();
+        }
+        catch when (ct.IsCancellationRequested)
+        {
+            // Process was killed on cancellation; drain/observe stream tasks before disposing streams or throwing OCE.
+        }
     }
 
     private static CancellationTokenRegistration RegisterKillOnCancel(Process proc, CancellationToken ct)
