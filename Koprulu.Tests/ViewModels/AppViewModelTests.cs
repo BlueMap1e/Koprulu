@@ -251,15 +251,100 @@ public sealed class AppViewModelTests : IDisposable
     }
 
     [Fact]
+    public void LauncherCampaignItemViewModel_SyncFromModel_NotifiesAvailableMapsChanges()
+    {
+        var model = new ActiveLauncherCampaignInfo
+        {
+            Id = "pkg-1",
+            Title = "MultiSwitcher",
+            Campaign = CampaignType.WoL,
+            SourcePath = @"C:\Lib\MultiSwitcher.zip",
+            LauncherMapRelativePath = @"camp\m1.SC2Map",
+            AvailableMaps = [@"camp\m1.SC2Map", @"camp\m2.SC2Map"]
+        };
+
+        var item = new LauncherCampaignItemViewModel(model);
+        var changedProps = new List<string>();
+        item.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != null)
+                changedProps.Add(e.PropertyName);
+        };
+
+        // No-op sync should not emit spurious PropertyChanged notifications
+        item.SyncFromModel();
+        Assert.Empty(changedProps);
+
+        // Model.AvailableMaps replaced after rescan + selection updated
+        var initialListRef = item.AvailableMaps;
+        model.AvailableMaps = [@"camp\m1.SC2Map", @"camp\m2.SC2Map", @"camp\m3.SC2Map"];
+        model.LauncherMapRelativePath = @"camp\m3.SC2Map";
+
+        item.SyncFromModel();
+
+        Assert.Contains(nameof(LauncherCampaignItemViewModel.AvailableMaps), changedProps);
+        Assert.Contains(nameof(LauncherCampaignItemViewModel.LauncherMapRelativePath), changedProps);
+        Assert.NotSame(initialListRef, item.AvailableMaps);
+        Assert.Equal([@"camp\m1.SC2Map", @"camp\m2.SC2Map", @"camp\m3.SC2Map"], item.AvailableMaps);
+        Assert.Equal(@"camp\m3.SC2Map", item.LauncherMapRelativePath);
+
+        // In-place mutation of Model.AvailableMaps also produces a fresh snapshot + notification
+        changedProps.Clear();
+        var secondListRef = item.AvailableMaps;
+        model.AvailableMaps.RemoveAt(0);
+
+        item.SyncFromModel();
+
+        Assert.Single(changedProps, nameof(LauncherCampaignItemViewModel.AvailableMaps));
+        Assert.NotSame(secondListRef, item.AvailableMaps);
+        Assert.Equal([@"camp\m2.SC2Map", @"camp\m3.SC2Map"], item.AvailableMaps);
+    }
+
+    [Fact]
     public void Overview_OpenOfflineHotkeysGuide_PromptsAndOpensHotkeysDirectory()
     {
-        var fakeDialogs = new FakeDialogService { NextConfirm = false };
-        var fakeLauncher = new FakeShellLauncher();
-        var (vm, _, _, _) = CreateIsolatedMainViewModel("HotkeysGuide", shellLauncher: fakeLauncher, dialogs: fakeDialogs);
+        var expectedLocation = StarCraftLocator.ResolveOfflineHotkeyLocation();
 
-        vm.Overview.OpenOfflineHotkeysGuideCommand.Execute(null);
-        // Should not throw and should have prompted user via IDialogService
-        Assert.Empty(fakeDialogs.Errors);
+        // 1. User declines prompt -> confirmation shown, shell launcher not invoked
+        var declineDialogs = new FakeDialogService { NextConfirm = false };
+        var declineLauncher = new FakeShellLauncher();
+        var (declineVm, _, _, _) = CreateIsolatedMainViewModel("HotkeysGuideDecline", shellLauncher: declineLauncher, dialogs: declineDialogs);
+
+        declineVm.Overview.OpenOfflineHotkeysGuideCommand.Execute(null);
+
+        Assert.Empty(declineDialogs.Errors);
+        Assert.Empty(declineDialogs.Warnings);
+        Assert.Empty(declineLauncher.OpenedPaths);
+
+        if (expectedLocation is { } info)
+        {
+            var confirm = Assert.Single(declineDialogs.Confirmations);
+            Assert.Equal("Switcher 离线快捷键 / 快捷施法", confirm.Title);
+            Assert.Equal(info.DefaultHotkeyFileExists ? "定位文件" : "打开目录", confirm.YesText);
+            Assert.Contains(
+                info.DefaultHotkeyFileExists ? info.DefaultHotkeyFilePath : info.HotkeysDirectory,
+                confirm.Message);
+
+            // 2. User accepts prompt -> confirmation shown and fake launcher receives expected target
+            var acceptDialogs = new FakeDialogService { NextConfirm = true };
+            var acceptLauncher = new FakeShellLauncher();
+            var (acceptVm, _, _, _) = CreateIsolatedMainViewModel("HotkeysGuideAccept", shellLauncher: acceptLauncher, dialogs: acceptDialogs);
+
+            acceptVm.Overview.OpenOfflineHotkeysGuideCommand.Execute(null);
+
+            Assert.Single(acceptDialogs.Confirmations);
+            var opened = Assert.Single(acceptLauncher.OpenedPaths);
+            Assert.Equal(
+                info.DefaultHotkeyFileExists ? info.DefaultHotkeyFilePath : info.HotkeysDirectory,
+                opened);
+            Assert.Empty(acceptDialogs.Errors);
+            Assert.Empty(acceptDialogs.Warnings);
+        }
+        else
+        {
+            Assert.Single(declineDialogs.Infos);
+            Assert.Empty(declineDialogs.Confirmations);
+        }
     }
 
     [Fact]
@@ -390,6 +475,7 @@ public sealed class AppViewModelTests : IDisposable
         public List<string> Infos { get; } = [];
         public List<string> Warnings { get; } = [];
         public List<string> Errors { get; } = [];
+        public List<(string Message, string Title, AppDialogIcon Icon, string YesText, string NoText)> Confirmations { get; } = [];
         public bool NextConfirm { get; set; } = true;
         public System.Windows.MessageBoxResult NextYesNoCancel { get; set; } = System.Windows.MessageBoxResult.Yes;
         public string? NextPassword { get; set; }
@@ -398,7 +484,11 @@ public sealed class AppViewModelTests : IDisposable
         public void ShowInfo(string message, string title = "Koprulu") => Infos.Add(message);
         public void ShowWarning(string message, string title = "Koprulu") => Warnings.Add(message);
         public void ShowError(string message, string title = "错误") => Errors.Add(message);
-        public bool ConfirmYesNo(string message, string title = "确认", AppDialogIcon icon = AppDialogIcon.Question, string yesText = "是", string noText = "否") => NextConfirm;
+        public bool ConfirmYesNo(string message, string title = "确认", AppDialogIcon icon = AppDialogIcon.Question, string yesText = "是", string noText = "否")
+        {
+            Confirmations.Add((message, title, icon, yesText, noText));
+            return NextConfirm;
+        }
         public System.Windows.MessageBoxResult AskYesNoCancel(string message, string title = "选择", AppDialogIcon icon = AppDialogIcon.Question, string yesText = "是", string noText = "否", string cancelText = "取消") => NextYesNoCancel;
         public string? PromptPassword(string packageTitle, bool isRetry = false) => NextPassword;
         public string? BrowseFolder(string title) => NextFolder;
