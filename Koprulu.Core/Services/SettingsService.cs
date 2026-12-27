@@ -14,10 +14,13 @@ public sealed class SettingsService
     private readonly string _appDataDir;
     private readonly string _settingsPath;
     private readonly string _statePath;
+    private readonly string _manifestPath;
 
     public AppStoragePaths StoragePaths { get; }
     public string DataDirectory => _appDataDir;
     public string LogsDirectory => StoragePaths.LogsDirectory;
+    public string ManifestFilePath => _manifestPath;
+    public InstalledManifestStore ManifestStore { get; }
     public bool IsPortableMode => StoragePaths.IsPortable;
     public string ModeDisplayName => StoragePaths.ModeDisplayName;
 
@@ -40,6 +43,8 @@ public sealed class SettingsService
 
         _settingsPath = Path.Combine(_appDataDir, "settings.json");
         _statePath = Path.Combine(_appDataDir, "active_state.json");
+        _manifestPath = Path.Combine(_appDataDir, "installed_manifest.json");
+        ManifestStore = new InstalledManifestStore(_manifestPath, LogsDirectory);
     }
 
     public AppSettings LoadSettings()

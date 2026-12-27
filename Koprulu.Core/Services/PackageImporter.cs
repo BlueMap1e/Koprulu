@@ -235,7 +235,7 @@ public sealed class PackageImporter
             int lastReportedPct = -1;
             var buffer = new byte[CopyBufferSize];
 
-            using var tx = new RollbackTransaction(RollbackTransaction.CreateBackupRoot(libFull, ".koprulu_import_backup_"));
+            using var tx = new FileTransactionEngine(FileTransactionEngine.CreateBackupRoot(libFull, ".koprulu_import_backup_"));
             try
             {
                 foreach (var job in copyJobs)

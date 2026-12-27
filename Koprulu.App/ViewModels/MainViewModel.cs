@@ -146,7 +146,7 @@ public sealed partial class MainViewModel : ObservableObject
         _shellLauncher = shellLauncher ?? new ShellLauncher();
         _sevenZip = new SevenZipClient(_settingsService.StoragePaths.ToolsDirectory);
         _scanner = new PackageScanner(Path.Combine(_settingsService.DataDirectory, "scan_cache.json"), _sevenZip);
-        _installer = new CampaignInstaller(_sevenZip);
+        _installer = new CampaignInstaller(_sevenZip, _settingsService.ManifestStore);
         LoadConfiguration();
     }
 
@@ -212,6 +212,14 @@ public sealed partial class MainViewModel : ObservableObject
 
         Sc2Path = _settings.StarCraft2Path;
         IsSc2PathValid = StarCraftLocator.IsValidStarCraftDirectory(Sc2Path);
+        if (IsSc2PathValid)
+        {
+            _settingsService.ManifestStore.MigrateFromLegacyIfNeeded(
+                Sc2Path,
+                _activeState,
+                _settings.InstalledExtraMods,
+                _settings.InstalledLauncherCampaigns);
+        }
 
         if (_settings.LibraryPaths.Count == 0)
         {

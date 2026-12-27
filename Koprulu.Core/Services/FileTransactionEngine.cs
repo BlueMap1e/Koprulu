@@ -1,27 +1,60 @@
+using Koprulu.Core.Models;
+
 namespace Koprulu.Core.Services;
 
+public sealed class FileTransactionRollbackException(
+    string message,
+    string backupDirectory,
+    Exception innerException) : IOException(message, innerException)
+{
+    public string BackupDirectory { get; } = backupDirectory;
+}
+
 /// <summary>
-/// Lightweight same-volume backup-and-rollback transaction for file/directory deployments.
-/// Tracks newly created entries and moves overwritten/cleared entries to a temporary backup root
-/// so failures or cancellations can restore the prior disk state cleanly.
+/// Same-volume prepare -> backup -> commit -> rollback transaction engine for file/directory deployments,
+/// optionally paired with an <see cref="InstalledManifestStore"/> owner ledger.
 /// </summary>
-internal sealed class RollbackTransaction : IDisposable
+internal sealed class FileTransactionEngine : IDisposable
 {
     private readonly string _backupRoot;
+    private readonly string? _targetRoot;
+    private readonly InstalledManifestStore? _manifestStore;
+    private readonly string? _ownerId;
+    private readonly string? _ownerTitle;
+    private readonly string? _ownerSourcePath;
+    private readonly bool _mergeWithExistingManifest;
+
     private readonly Stack<Action> _undoActions = new();
     private readonly HashSet<string> _touchedPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _backedUpExistingPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _trackedNewFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<InstalledManifestEntry> _deployedEntries = [];
     private int _backupSeq;
     private bool _committed;
     private bool _rolledBack;
 
-    public RollbackTransaction(string backupRoot)
+    public FileTransactionEngine(
+        string backupRoot,
+        string? targetRoot = null,
+        InstalledManifestStore? manifestStore = null,
+        string? ownerId = null,
+        string? ownerTitle = null,
+        string? ownerSourcePath = null,
+        bool mergeWithExistingManifest = false)
     {
         if (string.IsNullOrWhiteSpace(backupRoot))
             throw new ArgumentException("备份目录路径不能为空。", nameof(backupRoot));
 
         _backupRoot = Path.GetFullPath(backupRoot);
+        _targetRoot = string.IsNullOrWhiteSpace(targetRoot) ? null : NormalizePath(targetRoot);
+        _manifestStore = manifestStore;
+        _ownerId = ownerId;
+        _ownerTitle = ownerTitle;
+        _ownerSourcePath = ownerSourcePath;
+        _mergeWithExistingManifest = mergeWithExistingManifest;
     }
+
+    public string BackupRoot => _backupRoot;
 
     public static string CreateBackupRoot(string preferredRoot, string prefix = ".koprulu_backup_")
     {
@@ -48,10 +81,12 @@ internal sealed class RollbackTransaction : IDisposable
 
         if (File.Exists(fullPath))
         {
+            _backedUpExistingPaths.Add(fullPath);
             MoveExistingFileToBackup(fullPath);
         }
         else if (Directory.Exists(fullPath))
         {
+            _backedUpExistingPaths.Add(fullPath);
             MoveExistingDirectoryToBackup(fullPath);
         }
     }
@@ -98,8 +133,11 @@ internal sealed class RollbackTransaction : IDisposable
     public void MoveFileWithBackup(string sourcePath, string destPath)
     {
         var fullDest = NormalizePath(destPath);
+        if (_targetRoot != null)
+            fullDest = PathSafety.EnsureUnderRoot(_targetRoot, fullDest);
+
         EnsureDirectoryCreated(Path.GetDirectoryName(fullDest));
-        BackupExistingBeforeWrite(fullDest);
+        bool hadPrior = BackupExistingBeforeWrite(fullDest);
 
         if (File.Exists(sourcePath) && !PathSafety.IsReparsePoint(sourcePath))
             File.SetAttributes(sourcePath, FileAttributes.Normal);
@@ -109,23 +147,41 @@ internal sealed class RollbackTransaction : IDisposable
 
         File.Move(sourcePath, fullDest, overwrite: true);
         TrackNewFileForUndo(fullDest);
+        RecordDeployedEntry(fullDest, hadPrior);
     }
 
     public void CopyFileWithBackup(string sourcePath, string destPath)
     {
         var fullDest = NormalizePath(destPath);
+        if (_targetRoot != null)
+            fullDest = PathSafety.EnsureUnderRoot(_targetRoot, fullDest);
+
         EnsureDirectoryCreated(Path.GetDirectoryName(fullDest));
-        BackupExistingBeforeWrite(fullDest);
+        bool hadPrior = BackupExistingBeforeWrite(fullDest);
 
         if (File.Exists(fullDest))
             File.SetAttributes(fullDest, FileAttributes.Normal);
 
         File.Copy(sourcePath, fullDest, overwrite: true);
         TrackNewFileForUndo(fullDest);
+        RecordDeployedEntry(fullDest, hadPrior);
     }
 
     public void Commit()
     {
+        if (_committed)
+            return;
+
+        if (_manifestStore != null && !string.IsNullOrWhiteSpace(_ownerId))
+        {
+            _manifestStore.RecordOwnerDeployment(
+                _ownerId,
+                _ownerTitle ?? _ownerId,
+                _ownerSourcePath,
+                _deployedEntries,
+                mergeWithExisting: _mergeWithExistingManifest);
+        }
+
         _committed = true;
         CleanupBackupRootBestEffort();
     }
@@ -136,7 +192,7 @@ internal sealed class RollbackTransaction : IDisposable
             return;
 
         _rolledBack = true;
-        bool allRestored = true;
+        Exception? firstFailure = null;
 
         while (_undoActions.Count > 0)
         {
@@ -145,39 +201,77 @@ internal sealed class RollbackTransaction : IDisposable
             {
                 action();
             }
-            catch
+            catch (Exception ex)
             {
-                allRestored = false;
+                firstFailure ??= ex;
             }
         }
 
-        if (allRestored)
+        if (firstFailure == null)
         {
             CleanupBackupRootBestEffort();
+            return;
         }
+
+        // Preserve _backupRoot on rollback failure so user can recover manually.
+        throw new FileTransactionRollbackException(
+            $"回滚失败，原始文件备份已保留在: {_backupRoot} ({firstFailure.Message})",
+            _backupRoot,
+            firstFailure);
     }
 
     public void Dispose()
     {
         if (!_committed && !_rolledBack)
         {
-            Rollback();
+            try
+            {
+                Rollback();
+            }
+            catch
+            {
+                // Avoid masking original exception inside using-block Dispose
+            }
         }
     }
 
-    private void BackupExistingBeforeWrite(string fullDest)
+    private void RecordDeployedEntry(string fullDest, bool hadPrior)
+    {
+        if (_targetRoot == null || _manifestStore == null || string.IsNullOrWhiteSpace(_ownerId))
+            return;
+
+        var rel = InstalledManifestStore.NormalizeRelativePath(Path.GetRelativePath(_targetRoot, fullDest));
+        var fi = new FileInfo(fullDest);
+        _deployedEntries.Add(new InstalledManifestEntry
+        {
+            RelativePath = rel,
+            EntryType = InstalledManifestEntryType.File,
+            SizeBytes = fi.Exists ? fi.Length : 0,
+            LastWriteTimeUtcTicks = fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0,
+            HadPriorTarget = hadPrior
+        });
+    }
+
+    private bool BackupExistingBeforeWrite(string fullDest)
     {
         if (!_touchedPaths.Add(fullDest))
-            return;
+            return _backedUpExistingPaths.Contains(fullDest);
 
         if (File.Exists(fullDest))
         {
+            _backedUpExistingPaths.Add(fullDest);
             MoveExistingFileToBackup(fullDest);
+            return true;
         }
-        else if (Directory.Exists(fullDest))
+
+        if (Directory.Exists(fullDest))
         {
+            _backedUpExistingPaths.Add(fullDest);
             MoveExistingDirectoryToBackup(fullDest);
+            return true;
         }
+
+        return false;
     }
 
     private void TrackNewFileForUndo(string fullDest)
