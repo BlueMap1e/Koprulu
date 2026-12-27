@@ -32,7 +32,8 @@ internal static class CampaignPathMapper
         HashSet<string> installedMaps,
         HashSet<string> cleanedMapConflicts,
         bool modsOnly,
-        FileTransactionEngine? tx = null)
+        FileTransactionEngine? tx = null,
+        bool preserveExistingMaps = false)
     {
         if (modsOnly)
         {
@@ -74,6 +75,9 @@ internal static class CampaignPathMapper
             var rel = (!string.IsNullOrEmpty(ccmPrefix) && normalized.StartsWith(ccmPrefix, StringComparison.OrdinalIgnoreCase))
                 ? normalized[ccmPrefix.Length..]
                 : normalized;
+
+            if (preserveExistingMaps && rel.Equals("metadata.txt", StringComparison.OrdinalIgnoreCase))
+                return null;
 
             if (TryStripPrefix(rel, "Mods/", out var ccmModRel))
                 return ResolveModDestPath(modsRoot, ccmModRel, replacedMods, tx);
@@ -274,13 +278,27 @@ internal static class CampaignPathMapper
         }
 
         var idx = input.IndexOf("/" + prefix, StringComparison.OrdinalIgnoreCase);
-        if (idx >= 0)
+        if (idx >= 0 && !HasPayloadSegmentBefore(input, idx))
         {
             remainder = input[(idx + 1 + prefix.Length)..];
             return !string.IsNullOrEmpty(remainder);
         }
 
         remainder = string.Empty;
+        return false;
+    }
+
+    private static bool HasPayloadSegmentBefore(string path, int prefixStartIndex)
+    {
+        var before = path[..prefixStartIndex];
+        foreach (var seg in before.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (seg.EndsWith(".SC2Map", StringComparison.OrdinalIgnoreCase) ||
+                seg.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
         return false;
     }
 }

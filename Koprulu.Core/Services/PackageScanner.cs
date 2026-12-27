@@ -253,7 +253,12 @@ public sealed class PackageScanner
                 return true;
             }
 
-            bool hasDirectMaps = Directory.EnumerateFiles(dirPath, "*.SC2Map", SearchOption.TopDirectoryOnly).Any();
+            bool hasDirectMaps = Directory.EnumerateFileSystemEntries(dirPath, "*.SC2Map", new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            }).Any();
             if (hasDirectMaps)
             {
                 bool containsArchives = PathSafety.EnumerateFilesSkippingReparsePoints(dirPath)

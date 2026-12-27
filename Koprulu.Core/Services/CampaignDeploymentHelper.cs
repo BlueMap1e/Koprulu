@@ -220,7 +220,8 @@ internal static class CampaignDeploymentHelper
         bool modsOnly,
         double startPct,
         bool moveFromStaging = false,
-        FileTransactionEngine? tx = null)
+        FileTransactionEngine? tx = null,
+        bool preserveExistingMaps = false)
     {
         var allFiles = PathSafety.EnumerateFilesSkippingReparsePoints(sourceDir, ct);
         if (allFiles.Count == 0) return new DeployResult([], [], []);
@@ -260,7 +261,7 @@ internal static class CampaignDeploymentHelper
 
             var destPath = CampaignPathMapper.ResolveDestPath(
                 package, useCcmLayout, normalized, ccmPrefix, modsRoot, mapsRoot, campaignRoot, prologueRoot,
-                replacedMods, installedMaps, cleanedMapConflicts, modsOnly, tx);
+                replacedMods, installedMaps, cleanedMapConflicts, modsOnly, tx, preserveExistingMaps);
 
             if (destPath == null) continue;
 

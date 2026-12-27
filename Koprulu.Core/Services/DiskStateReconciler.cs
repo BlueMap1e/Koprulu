@@ -130,7 +130,7 @@ internal static class DiskStateReconciler
             if (item.AvailableMaps.Count > 0)
             {
                 var existingAvailable = FilterExistingEntries(mapsRoot, item.AvailableMaps);
-                if (existingAvailable.Count > 0 && existingAvailable.Count != item.AvailableMaps.Count)
+                if (existingAvailable.Count != item.AvailableMaps.Count)
                 {
                     item.AvailableMaps = existingAvailable;
                     changed = true;
