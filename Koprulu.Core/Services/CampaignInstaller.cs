@@ -180,7 +180,7 @@ public sealed class CampaignInstaller
             {
                 var modName = Path.GetFileName(modPackage.SourcePath);
                 CleanConflictingPayloadTarget(modsRoot, modName, isFolderPayload: true);
-                var files = Directory.EnumerateFiles(modPackage.SourcePath, "*", SearchOption.AllDirectories).ToList();
+                var files = PathSafety.EnumerateFilesSkippingReparsePoints(modPackage.SourcePath, ct);
                 int i = 0;
                 foreach (var file in files)
                 {
@@ -188,7 +188,7 @@ public sealed class CampaignInstaller
                     i++;
                     progress?.Report(new InstallProgress { Percentage = 20 + 75.0 * i / Math.Max(1, files.Count), Message = $"正在部署 Mod: {Path.GetFileName(file)}" });
                     var rel = Path.GetRelativePath(modPackage.SourcePath, file);
-                    var destPath = Path.Combine(modsRoot, modName, rel);
+                    var destPath = PathSafety.CombineUnderRoot(modsRoot, Path.Combine(modName, rel));
                     var destDir = Path.GetDirectoryName(destPath);
                     if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
                     CopyFileOverwrite(file, destPath);
@@ -295,21 +295,34 @@ public sealed class CampaignInstaller
             }
 
             var mapsRoot = Path.Combine(sc2RootPath, "Maps");
+            var validatedMapPaths = new List<string>();
             foreach (var mapRel in launcherInfo.InstalledMaps)
             {
                 if (protectedMapFiles.Contains(mapRel)) continue;
-                var fullPath = Path.Combine(mapsRoot, mapRel.Replace('/', Path.DirectorySeparatorChar));
+                validatedMapPaths.Add(PathSafety.CombineUnderRoot(mapsRoot, mapRel));
+            }
+
+            string? validatedSubdirPath = null;
+            if (!string.IsNullOrWhiteSpace(launcherInfo.MapsSubdir))
+            {
+                validatedSubdirPath = PathSafety.CombineUnderRoot(mapsRoot, launcherInfo.MapsSubdir, allowEqual: true);
+            }
+
+            var modsRoot = Path.Combine(sc2RootPath, "Mods");
+            foreach (var mod in launcherInfo.InstalledMods)
+            {
+                PathSafety.CombineUnderRoot(modsRoot, mod);
+            }
+
+            foreach (var fullPath in validatedMapPaths)
+            {
                 if (File.Exists(fullPath)) DeleteFileSafe(fullPath);
                 else if (Directory.Exists(fullPath)) DeleteDirectorySafe(fullPath);
             }
 
-            if (!string.IsNullOrWhiteSpace(launcherInfo.MapsSubdir))
+            if (validatedSubdirPath != null && Directory.Exists(validatedSubdirPath))
             {
-                var subdirPath = Path.Combine(mapsRoot, launcherInfo.MapsSubdir.Replace('/', Path.DirectorySeparatorChar));
-                if (Directory.Exists(subdirPath))
-                {
-                    PruneEmptyDirectories(subdirPath);
-                }
+                PruneEmptyDirectories(validatedSubdirPath);
             }
 
             var modsToKeep = CollectModsToKeep(currentActiveState, activeExtraMods, remainingList);
@@ -372,10 +385,15 @@ public sealed class CampaignInstaller
         HashSet<string> modsToKeep)
     {
         var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        var pathsToDelete = new List<string>();
         foreach (var mod in candidateMods)
         {
             if (modsToKeep.Contains(mod)) continue;
-            var modPath = Path.Combine(modsRoot, mod);
+            pathsToDelete.Add(PathSafety.CombineUnderRoot(modsRoot, mod));
+        }
+
+        foreach (var modPath in pathsToDelete)
+        {
             if (File.Exists(modPath)) DeleteFileSafe(modPath);
             else if (Directory.Exists(modPath)) DeleteDirectorySafe(modPath);
         }
@@ -383,9 +401,13 @@ public sealed class CampaignInstaller
 
     private static void PruneEmptyDirectories(string rootDir)
     {
+        if (PathSafety.IsReparsePoint(rootDir))
+            return;
+
         foreach (var sub in Directory.EnumerateDirectories(rootDir).ToList())
         {
-            PruneEmptyDirectories(sub);
+            if (!PathSafety.IsReparsePoint(sub))
+                PruneEmptyDirectories(sub);
         }
         if (!Directory.EnumerateFileSystemEntries(rootDir).Any())
         {
@@ -477,11 +499,15 @@ public sealed class CampaignInstaller
         }
 
         var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        var pathsToDelete = new List<(string ModName, string ModPath)>();
         foreach (var oldMod in previousInfo.InstalledMods)
         {
             if (modsToKeep.Contains(oldMod)) continue;
+            pathsToDelete.Add((oldMod, PathSafety.CombineUnderRoot(modsRoot, oldMod)));
+        }
 
-            var modPath = Path.Combine(modsRoot, oldMod);
+        foreach (var (oldMod, modPath) in pathsToDelete)
+        {
             if (File.Exists(modPath))
             {
                 DeleteFileSafe(modPath);
@@ -676,7 +702,7 @@ public sealed class CampaignInstaller
         var mapsRoot = Path.Combine(sc2RootPath, "Maps");
         var installedMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var mapFolderRel = package.LauncherMapRelativePath!.Replace('\\', '/').TrimEnd('/');
-        var files = Directory.EnumerateFiles(package.SourcePath, "*", SearchOption.AllDirectories).ToList();
+        var files = PathSafety.EnumerateFilesSkippingReparsePoints(package.SourcePath, ct);
 
         for (int i = 0; i < files.Count; i++)
         {
@@ -786,7 +812,7 @@ public sealed class CampaignInstaller
         double startPct,
         bool moveFromStaging = false)
     {
-        var allFiles = Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories).ToList();
+        var allFiles = PathSafety.EnumerateFilesSkippingReparsePoints(sourceDir, ct);
         if (allFiles.Count == 0) return new DeployResult([], []);
 
         var modsRoot = Path.Combine(sc2RootPath, "Mods");
@@ -826,6 +852,7 @@ public sealed class CampaignInstaller
 
             if (destPath == null) continue;
 
+            destPath = PathSafety.EnsureUnderRoot(sc2RootPath, destPath);
             var destDir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(destDir))
                 Directory.CreateDirectory(destDir);
@@ -913,9 +940,9 @@ public sealed class CampaignInstaller
                 return ResolveModDestPath(modsRoot, modPayloadRel, replacedMods);
 
             if (TryStripPrefix(rel, "lotvprologue/", out var prologueRel))
-                return Path.Combine(prologueRoot, prologueRel.Replace('/', Path.DirectorySeparatorChar));
+                return PathSafety.CombineUnderRoot(prologueRoot, prologueRel);
 
-            return Path.Combine(campaignRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+            return PathSafety.CombineUnderRoot(campaignRoot, rel);
         }
 
         // Standard non-CCM package
@@ -923,22 +950,23 @@ public sealed class CampaignInstaller
             return ResolveModDestPath(modsRoot, modRel, replacedMods);
 
         if (TryStripPrefix(normalized, "Maps/campaign/", out var campRel))
-            return Path.Combine(mapsCampaignBase, campRel.Replace('/', Path.DirectorySeparatorChar));
+            return PathSafety.CombineUnderRoot(mapsCampaignBase, campRel);
 
         if (package.Campaign == CampaignType.HotS && TryStripPrefix(normalized, "evolution/", out var evoRel))
-            return Path.Combine(campaignRoot, "evolution", evoRel.Replace('/', Path.DirectorySeparatorChar));
+            return PathSafety.CombineUnderRoot(Path.Combine(campaignRoot, "evolution"), evoRel);
 
         if (PayloadPathHelper.TryExtractPayloadSegment(normalized, ".SC2Mod", out _, out var stdModPayloadRel, out _))
             return ResolveModDestPath(modsRoot, stdModPayloadRel, replacedMods);
 
         if (PayloadPathHelper.TryExtractPayloadSegment(normalized, ".SC2Map", out _, out var mapRelFromPayload, out _))
-            return Path.Combine(campaignRoot, mapRelFromPayload.Replace('/', Path.DirectorySeparatorChar));
+            return PathSafety.CombineUnderRoot(campaignRoot, mapRelFromPayload);
 
         return null;
     }
 
     private static string ResolveModDestPath(string modsRoot, string modRelativeToModsRoot, HashSet<string> replacedMods)
     {
+        var fullModDest = PathSafety.CombineUnderRoot(modsRoot, modRelativeToModsRoot);
         var modTargetRel = PayloadPathHelper.TryExtractPayloadSegment(modRelativeToModsRoot, ".SC2Mod", out var root, out _, out _)
             ? root
             : modRelativeToModsRoot.Split('/', 2)[0];
@@ -950,11 +978,12 @@ public sealed class CampaignInstaller
             CleanConflictingPayloadTarget(modsRoot, trackedKey, isFolderMod);
         }
 
-        return Path.Combine(modsRoot, modRelativeToModsRoot.Replace('/', Path.DirectorySeparatorChar));
+        return fullModDest;
     }
 
     private static string ResolveLauncherMapDestPath(string mapsRoot, string mapRelativeToMapsRoot, HashSet<string> installedMaps)
     {
+        var fullMapDest = PathSafety.CombineUnderRoot(mapsRoot, mapRelativeToMapsRoot);
         if (PayloadPathHelper.TryExtractPayloadSegment(mapRelativeToMapsRoot, ".SC2Map", out var mapRoot, out _, out _))
         {
             var trackedKey = mapRoot.Replace('/', Path.DirectorySeparatorChar);
@@ -969,7 +998,7 @@ public sealed class CampaignInstaller
             installedMaps.Add(mapRelativeToMapsRoot.Replace('/', Path.DirectorySeparatorChar));
         }
 
-        return Path.Combine(mapsRoot, mapRelativeToMapsRoot.Replace('/', Path.DirectorySeparatorChar));
+        return fullMapDest;
     }
 
     private static bool TryStripPrefix(string input, string prefix, out string remainder)
@@ -993,7 +1022,7 @@ public sealed class CampaignInstaller
 
     private static void CleanConflictingPayloadTarget(string baseRoot, string targetRelPath, bool isFolderPayload)
     {
-        var targetPath = Path.Combine(baseRoot, targetRelPath);
+        var targetPath = PathSafety.CombineUnderRoot(baseRoot, targetRelPath);
         if (isFolderPayload && File.Exists(targetPath))
         {
             DeleteFileSafe(targetPath);
@@ -1030,11 +1059,7 @@ public sealed class CampaignInstaller
     private static void DeleteDirectorySafe(string path) =>
         ExecuteIoWithLockHint(() =>
         {
-            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-            {
-                File.SetAttributes(file, FileAttributes.Normal);
-            }
-            Directory.Delete(path, recursive: true);
+            PathSafety.DeleteDirectoryNoFollow(path);
         }, "清理目录", path);
 
     private static void ExecuteIoWithLockHint(Action ioAction, string operation, string targetPath)

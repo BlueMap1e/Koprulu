@@ -7,6 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Koprulu.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Assets\7zip\7z.exe" LogicalName="Koprulu.Core.Assets.7zip.7z.exe" />
     <EmbeddedResource Include="Assets\7zip\7z.dll" LogicalName="Koprulu.Core.Assets.7zip.7z.dll" />
     <EmbeddedResource Include="Assets\7zip\License.txt" LogicalName="Koprulu.Core.Assets.7zip.License.txt" />

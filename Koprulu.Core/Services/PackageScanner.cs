@@ -253,6 +253,8 @@ public sealed partial class PackageScanner
         foreach (var filePath in files)
         {
             ct.ThrowIfCancellationRequested();
+            if (PathSafety.IsReparsePoint(filePath))
+                continue;
 
             if (IsSupportedArchive(filePath))
             {
@@ -284,6 +286,9 @@ public sealed partial class PackageScanner
 
         foreach (var subDir in subDirs)
         {
+            if (PathSafety.IsReparsePoint(subDir))
+                continue;
+
             CollectScanTargets(
                 subDir,
                 isRoot: false,
@@ -316,7 +321,7 @@ public sealed partial class PackageScanner
         bool hasDirectMaps = Directory.EnumerateFiles(dirPath, "*.SC2Map", SearchOption.TopDirectoryOnly).Any();
         if (hasDirectMaps)
         {
-            bool containsArchives = Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories)
+            bool containsArchives = PathSafety.EnumerateFilesSkippingReparsePoints(dirPath)
                 .Any(IsSupportedArchive);
             if (!containsArchives)
                 return true;
@@ -439,7 +444,7 @@ public sealed partial class PackageScanner
         try
         {
             var dirInfo = new DirectoryInfo(dirPath);
-            var relativeEntries = Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories)
+            var relativeEntries = PathSafety.EnumerateFilesSkippingReparsePoints(dirPath)
                 .Select(f => Path.GetRelativePath(dirPath, f).Replace('\\', '/'))
                 .ToList();
 

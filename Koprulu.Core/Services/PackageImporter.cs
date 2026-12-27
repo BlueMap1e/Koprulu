@@ -114,6 +114,8 @@ public sealed class PackageImporter
         foreach (var file in dirFiles)
         {
             ct.ThrowIfCancellationRequested();
+            if (PathSafety.IsReparsePoint(file))
+                continue;
             if (PackageScanner.IsSupportedPackageFile(file) && seen.Add(file))
             {
                 files.Add(file);
@@ -132,6 +134,8 @@ public sealed class PackageImporter
 
         foreach (var sub in subDirs)
         {
+            if (PathSafety.IsReparsePoint(sub))
+                continue;
             CollectRecursive(sub, isRoot: false, seen, files, dirs, ct);
         }
     }
@@ -204,7 +208,7 @@ public sealed class PackageImporter
                     continue;
                 }
 
-                var dirFiles = Directory.EnumerateFiles(dirFull, "*", SearchOption.AllDirectories)
+                var dirFiles = PathSafety.EnumerateFilesSkippingReparsePoints(dirFull, ct)
                     .Where(f => !f.EndsWith(TempSuffix, StringComparison.OrdinalIgnoreCase))
                     .ToList();
 

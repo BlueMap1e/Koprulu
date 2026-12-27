@@ -109,6 +109,7 @@ internal static partial class SevenZipClient
     public static byte[]? ReadEntryBytes(string archivePath, string entryPath, string? password = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        PathSafety.ValidateSevenZipEntryArgument(entryPath);
         var exe = EnsureToolExtracted();
         var args = BuildBaseArgs(["x", "-so", "-sccUTF-8", FormatPasswordSwitch(password)], archivePath, entryPath);
         var psi = CreateStartInfo(exe, args);
@@ -163,6 +164,8 @@ internal static partial class SevenZipClient
             throw new InvalidOperationException(
                 $"7z 解压失败 (ExitCode={proc.ExitCode}): {detail.Trim()}");
         }
+
+        PathSafety.EnsureDirectoryTreeHasNoReparsePoints(destinationDir, ct);
     }
 
     public static string? GuessPasswordFromFileName(string archivePath)
@@ -283,7 +286,11 @@ internal static partial class SevenZipClient
         }
         args.Add("--");
         args.Add(archivePath);
-        args.AddRange(trailingArgs);
+        foreach (var trailing in trailingArgs)
+        {
+            PathSafety.ValidateSevenZipEntryArgument(trailing);
+            args.Add(trailing);
+        }
         return args;
     }
 
