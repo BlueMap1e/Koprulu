@@ -240,7 +240,8 @@ public partial class MainWindow : FluentWindow
     {
         if (e.AddedItems.Count > 0 && e.RemovedItems.Count > 0)
         {
-            _viewModel.PersistLauncherSelection();
+            var info = (sender as FrameworkElement)?.DataContext as ActiveLauncherCampaignInfo;
+            _viewModel.PersistLauncherSelection(info);
         }
     }
 }

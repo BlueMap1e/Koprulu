@@ -19,7 +19,15 @@ public sealed partial class ActiveCampaignCardViewModel : ObservableObject
     [ObservableProperty] private string _author = "Blizzard";
     [ObservableProperty] private string _version = "-";
     [ObservableProperty] private string _formatBadge = "原版";
-    [ObservableProperty] private bool _isCustom;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRestore))]
+    private bool _isCustom;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRestore))]
+    private bool _isBusy;
+
+    public bool CanRestore => IsCustom && !IsBusy;
 
     public ActiveCampaignCardViewModel(CampaignType campaign)
     {
@@ -82,14 +90,24 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private int _campaignFilterIndex; // 0=All, 1=WoL, 2=HotS, 3=LotV, 4=NCO, 5=Unknown
     [ObservableProperty] private int _formatFilterIndex;   // 0=All, 1=CCM, 2=非CCM, 3=Mod补丁, 4=Switcher
 
-    [ObservableProperty] private CampaignPackage? _selectedPackage;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedLauncherMapBannerPath))]
+    private CampaignPackage? _selectedPackage;
     [ObservableProperty] private bool _isSelectedNormalCampaign;
     [ObservableProperty] private bool _isSelectedModPatch;
     [ObservableProperty] private bool _isSelectedModInstalled;
     [ObservableProperty] private bool _isSelectedLauncherCampaign;
     [ObservableProperty] private bool _isSelectedLauncherInstalled;
     [ObservableProperty] private bool _hasMultipleSelectedLauncherMaps;
-    [ObservableProperty] private string? _selectedLauncherMap;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedLauncherMapBannerPath))]
+    private string? _selectedLauncherMap;
+
+    public string SelectedLauncherMapBannerPath =>
+        !string.IsNullOrWhiteSpace(SelectedLauncherMap)
+            ? SelectedLauncherMap
+            : (SelectedPackage?.LauncherMapRelativePath ?? string.Empty);
     [ObservableProperty] private bool _isSelectedCampaignUnknown;
     [ObservableProperty] private bool _isSelectedEncrypted;
     [ObservableProperty] private string _selectedEncryptionMessage = string.Empty;
@@ -279,6 +297,26 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateSelectedPackageFlags();
     }
 
+    private bool CanExecuteMutatingCommand() => !IsBusy;
+
+    partial void OnIsBusyChanged(bool value)
+    {
+        foreach (var card in ActiveCards)
+        {
+            card.IsBusy = value;
+        }
+
+        InstallPackageCommand.NotifyCanExecuteChanged();
+        RestoreCampaignCommand.NotifyCanExecuteChanged();
+        UninstallSelectedModPatchCommand.NotifyCanExecuteChanged();
+        UninstallExtraModCommand.NotifyCanExecuteChanged();
+        UninstallSelectedLauncherCampaignCommand.NotifyCanExecuteChanged();
+        UninstallLauncherCampaignCommand.NotifyCanExecuteChanged();
+        ScanLibraryCommand.NotifyCanExecuteChanged();
+        ArchiveUnusedModsCommand.NotifyCanExecuteChanged();
+        RemoveLibraryPathCommand.NotifyCanExecuteChanged();
+    }
+
     partial void OnSelectedLauncherMapChanged(string? value)
     {
         if (SelectedPackage is not { IsLauncherCampaign: true } pkg || string.IsNullOrWhiteSpace(value))
@@ -286,7 +324,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         pkg.LauncherMapRelativePath = value;
         var installed = _settings.InstalledLauncherCampaigns.FirstOrDefault(
-            c => c.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase));
+            c => c.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase) ||
+                 c.SourcePath.Equals(pkg.SourcePath, StringComparison.OrdinalIgnoreCase));
         if (installed != null)
         {
             var systemRel = value.Replace('/', Path.DirectorySeparatorChar);
@@ -294,13 +333,39 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 installed.LauncherMapRelativePath = systemRel;
                 _settingsService.SaveSettings(_settings);
-                RefreshLauncherCampaigns();
             }
         }
     }
 
-    public void PersistLauncherSelection()
+    public void PersistLauncherSelection(ActiveLauncherCampaignInfo? changedInfo = null)
     {
+        if (changedInfo != null && !string.IsNullOrWhiteSpace(changedInfo.LauncherMapRelativePath))
+        {
+            var normalizedRel = changedInfo.LauncherMapRelativePath.Replace('\\', '/');
+            var matchingPkg = _allPackages.FirstOrDefault(
+                p => p.Id.Equals(changedInfo.Id, StringComparison.OrdinalIgnoreCase) ||
+                     p.SourcePath.Equals(changedInfo.SourcePath, StringComparison.OrdinalIgnoreCase));
+            if (matchingPkg != null)
+            {
+                matchingPkg.LauncherMapRelativePath = normalizedRel;
+            }
+
+            if (SelectedPackage != null &&
+                (SelectedPackage.Id.Equals(changedInfo.Id, StringComparison.OrdinalIgnoreCase) ||
+                 SelectedPackage.SourcePath.Equals(changedInfo.SourcePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (SelectedLauncherMaps.Contains(normalizedRel))
+                {
+                    SelectedLauncherMap = normalizedRel;
+                }
+                else
+                {
+                    SelectedPackage.LauncherMapRelativePath = normalizedRel;
+                    OnPropertyChanged(nameof(SelectedLauncherMapBannerPath));
+                }
+            }
+        }
+
         _settingsService.SaveSettings(_settings);
     }
 
@@ -386,7 +451,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     public async Task ScanLibraryAsync()
     {
         if (IsBusy) return;
@@ -490,7 +555,7 @@ public sealed partial class MainViewModel : ObservableObject
                           ?? FilteredPackages.FirstOrDefault();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task InstallPackageAsync(CampaignPackage? package)
     {
         var target = package ?? SelectedPackage;
@@ -632,7 +697,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task RestoreCampaignAsync(CampaignType campaign)
     {
         if (IsBusy || !IsSc2PathValid) return;
@@ -700,7 +765,7 @@ public sealed partial class MainViewModel : ObservableObject
         AppendLog(StatusMessage);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallSelectedModPatchAsync()
     {
         if (SelectedPackage == null) return;
@@ -712,7 +777,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallExtraModAsync(ActiveExtraModInfo? modInfo)
     {
         if (modInfo == null || IsBusy || !IsSc2PathValid) return;
@@ -746,7 +811,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallSelectedLauncherCampaignAsync()
     {
         if (SelectedPackage == null) return;
@@ -758,7 +823,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task UninstallLauncherCampaignAsync(ActiveLauncherCampaignInfo? launcherInfo)
     {
         if (launcherInfo == null || IsBusy || !IsSc2PathValid) return;
@@ -961,7 +1026,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task ArchiveUnusedModsAsync()
     {
         if (IsBusy || !IsSc2PathValid) return;
@@ -1031,7 +1096,7 @@ public sealed partial class MainViewModel : ObservableObject
         await ScanLibraryAsync();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
     private async Task RemoveLibraryPathAsync(string? folderPath)
     {
         if (string.IsNullOrWhiteSpace(folderPath)) return;

@@ -193,7 +193,7 @@
                                                 <ui:Button Content="还原原版"
                                                            Appearance="Secondary"
                                                            Icon="{ui:SymbolIcon ArrowReset24}"
-                                                           IsEnabled="{Binding IsCustom}"
+                                                           IsEnabled="{Binding CanRestore}"
                                                            Command="{Binding DataContext.RestoreCampaignCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                            CommandParameter="{Binding Campaign}" />
                                             </StackPanel>
@@ -370,6 +370,7 @@
                         <ui:Button Grid.Column="6"
                                    Content="添加目录"
                                    Icon="{ui:SymbolIcon FolderAdd24}"
+                                   IsEnabled="{Binding IsBusy, Converter={StaticResource InvBool}}"
                                    Click="AddLibraryPath_Click" />
 
                         <ui:Button Grid.Column="8"
@@ -555,7 +556,7 @@
                                             BorderBrush="#8810B981"
                                             BorderThickness="1"
                                             Visibility="{Binding IsSelectedLauncherCampaign, Converter={StaticResource BoolToVis}}">
-                                        <TextBlock Text="{Binding SelectedPackage.LauncherMapRelativePath, StringFormat=Switcher 独立地图（不覆盖官方战役），入口：Maps/{0}}"
+                                        <TextBlock Text="{Binding SelectedLauncherMapBannerPath, StringFormat=Switcher 独立地图（不覆盖官方战役），入口：Maps/{0}}"
                                                    FontSize="12"
                                                    TextWrapping="Wrap" />
                                     </Border>
@@ -579,7 +580,7 @@
                                                Icon="{ui:SymbolIcon Checkmark24}"
                                                Margin="0,0,0,6"
                                                Visibility="{Binding IsSelectedNormalCampaign, Converter={StaticResource BoolToVis}}"
-                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBool}}"
                                                Command="{Binding InstallPackageCommand}"
                                                CommandParameter="{Binding SelectedPackage}" />
 
@@ -589,7 +590,7 @@
                                                Icon="{ui:SymbolIcon PuzzlePiece24}"
                                                Margin="0,0,0,6"
                                                Visibility="{Binding IsSelectedModPatch, Converter={StaticResource BoolToVis}}"
-                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBool}}"
                                                Command="{Binding InstallPackageCommand}"
                                                CommandParameter="{Binding SelectedPackage}" />
 
@@ -615,7 +616,7 @@
                                                Icon="{ui:SymbolIcon Play24}"
                                                Margin="0,0,0,6"
                                                Visibility="{Binding IsSelectedLauncherInstalled, Converter={StaticResource BoolToVis}}"
-                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBool}}"
                                                Command="{Binding LaunchSelectedLauncherCampaignCommand}" />
 
                                     <ui:Button Content="安装 Switcher 战役"
@@ -624,7 +625,7 @@
                                                Icon="{ui:SymbolIcon ArrowDownload24}"
                                                Margin="0,0,0,6"
                                                Visibility="{Binding IsSelectedLauncherCampaign, Converter={StaticResource BoolToVis}}"
-                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBoolToVis}}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBool}}"
                                                Command="{Binding InstallPackageCommand}"
                                                CommandParameter="{Binding SelectedPackage}" />
 
@@ -742,6 +743,7 @@
                                 <ui:Button Grid.Column="3"
                                            Content="浏览..."
                                            VerticalAlignment="Center"
+                                           IsEnabled="{Binding IsBusy, Converter={StaticResource InvBool}}"
                                            Click="BrowseSc2Path_Click" />
                             </Grid>
                         </Border>
@@ -762,6 +764,7 @@
                                                HorizontalAlignment="Right"
                                                Content="添加目录..."
                                                Icon="{ui:SymbolIcon Add24}"
+                                               IsEnabled="{Binding IsBusy, Converter={StaticResource InvBool}}"
                                                Click="AddLibraryPath_Click" />
                                 </DockPanel>
 
