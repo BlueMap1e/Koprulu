@@ -235,63 +235,70 @@ public sealed class PackageImporter
             int lastReportedPct = -1;
             var buffer = new byte[CopyBufferSize];
 
-            foreach (var job in copyJobs)
+            using var tx = new RollbackTransaction(RollbackTransaction.CreateBackupRoot(libFull, ".koprulu_import_backup_"));
+            try
             {
-                ct.ThrowIfCancellationRequested();
-
-                var destDir = Path.GetDirectoryName(job.DestFile);
-                if (!string.IsNullOrEmpty(destDir))
-                    Directory.CreateDirectory(destDir);
-
-                var tmpDest = job.DestFile + TempSuffix;
-                try
+                foreach (var job in copyJobs)
                 {
-                    using (var srcStream = new FileStream(
-                        job.SourceFile, FileMode.Open, FileAccess.Read, FileShare.Read,
-                        CopyBufferSize, FileOptions.SequentialScan))
-                    using (var dstStream = new FileStream(
-                        tmpDest, FileMode.Create, FileAccess.Write, FileShare.None,
-                        CopyBufferSize, FileOptions.SequentialScan))
-                    {
-                        int read;
-                        while ((read = srcStream.Read(buffer, 0, buffer.Length)) > 0)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            dstStream.Write(buffer, 0, read);
-                            copiedBytes += read;
+                    ct.ThrowIfCancellationRequested();
 
-                            if (progress != null)
+                    var destDir = Path.GetDirectoryName(job.DestFile);
+                    if (!string.IsNullOrEmpty(destDir))
+                        tx.EnsureDirectoryCreated(destDir);
+
+                    var tmpDest = job.DestFile + TempSuffix;
+                    try
+                    {
+                        using (var srcStream = new FileStream(
+                            job.SourceFile, FileMode.Open, FileAccess.Read, FileShare.Read,
+                            CopyBufferSize, FileOptions.SequentialScan))
+                        using (var dstStream = new FileStream(
+                            tmpDest, FileMode.Create, FileAccess.Write, FileShare.None,
+                            CopyBufferSize, FileOptions.SequentialScan))
+                        {
+                            int read;
+                            while ((read = srcStream.Read(buffer, 0, buffer.Length)) > 0)
                             {
-                                double pct = totalBytes > 0
-                                    ? 100.0 * copiedBytes / totalBytes
-                                    : 100.0;
-                                int roundedPct = (int)Math.Clamp(pct, 0, 100);
-                                if (roundedPct != lastReportedPct)
+                                ct.ThrowIfCancellationRequested();
+                                dstStream.Write(buffer, 0, read);
+                                copiedBytes += read;
+
+                                if (progress != null)
                                 {
-                                    lastReportedPct = roundedPct;
-                                    progress.Report(new InstallProgress
+                                    double pct = totalBytes > 0
+                                        ? 100.0 * copiedBytes / totalBytes
+                                        : 100.0;
+                                    int roundedPct = (int)Math.Clamp(pct, 0, 100);
+                                    if (roundedPct != lastReportedPct)
                                     {
-                                        Percentage = pct,
-                                        Message = $"正在导入 ({job.ItemIndex}/{Math.Max(1, totalTopLevelItems)}): {job.ItemLabel} ({roundedPct}%)"
-                                    });
+                                        lastReportedPct = roundedPct;
+                                        progress.Report(new InstallProgress
+                                        {
+                                            Percentage = pct,
+                                            Message = $"正在导入 ({job.ItemIndex}/{Math.Max(1, totalTopLevelItems)}): {job.ItemLabel} ({roundedPct}%)"
+                                        });
+                                    }
                                 }
                             }
+
+                            dstStream.Flush();
                         }
 
-                        dstStream.Flush();
+                        tx.MoveFileWithBackup(tmpDest, job.DestFile);
                     }
-
-                    if (File.Exists(job.DestFile))
+                    catch
                     {
-                        File.SetAttributes(job.DestFile, FileAttributes.Normal);
+                        try { if (File.Exists(tmpDest)) File.Delete(tmpDest); } catch { /* best-effort */ }
+                        throw;
                     }
-                    File.Move(tmpDest, job.DestFile, overwrite: true);
                 }
-                catch
-                {
-                    try { if (File.Exists(tmpDest)) File.Delete(tmpDest); } catch { /* best-effort */ }
-                    throw;
-                }
+
+                tx.Commit();
+            }
+            catch
+            {
+                tx.Rollback();
+                throw;
             }
 
             progress?.Report(new InstallProgress { Percentage = 100, Message = "导入完成" });
