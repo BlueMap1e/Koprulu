@@ -789,7 +789,11 @@ public sealed class CampaignInstaller
             if (File.Exists(metadataPath))
             {
                 var info = ReadMetadataAsActive(campaign, metadataPath);
-                if (savedState != null && savedState.TryGetValue(campaign, out var saved) && !string.IsNullOrEmpty(saved.SourcePath))
+                if (savedState != null &&
+                    savedState.TryGetValue(campaign, out var saved) &&
+                    !string.IsNullOrEmpty(saved.SourcePath) &&
+                    string.Equals(saved.FormatBadge, "CCM", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(saved.Title.Trim(), info.Title.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
                     info.SourcePath = saved.SourcePath;
                     info.ActivatedAt = saved.ActivatedAt;
@@ -799,10 +803,13 @@ public sealed class CampaignInstaller
                 continue;
             }
 
-            bool hasMaps = Directory.Exists(folder) && HasCampaignMaps(campaign, folder);
+            bool hasMaps = HasCampaignMaps(campaign, folder, sc2RootPath);
             if (hasMaps)
             {
-                if (savedState != null && savedState.TryGetValue(campaign, out var saved) && saved.IsCustom)
+                if (savedState != null &&
+                    savedState.TryGetValue(campaign, out var saved) &&
+                    saved.IsCustom &&
+                    !string.Equals(saved.FormatBadge, "CCM", StringComparison.OrdinalIgnoreCase))
                 {
                     result[campaign] = saved;
                 }
@@ -834,39 +841,152 @@ public sealed class CampaignInstaller
         return result;
     }
 
-    private static bool HasCampaignMaps(CampaignType campaign, string folder)
+    public static bool ReconcileStateWithDisk(
+        string sc2RootPath,
+        List<ActiveExtraModInfo> extraMods,
+        List<ActiveLauncherCampaignInfo> launcherCampaigns,
+        InstalledManifestStore? manifestStore = null)
+    {
+        if (string.IsNullOrWhiteSpace(sc2RootPath) || !Directory.Exists(sc2RootPath))
+            return false;
+
+        bool changed = false;
+        var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        var mapsRoot = Path.Combine(sc2RootPath, "Maps");
+
+        for (int i = extraMods.Count - 1; i >= 0; i--)
+        {
+            var item = extraMods[i];
+            var existingMods = FilterExistingEntries(modsRoot, item.InstalledMods);
+            if (existingMods.Count == 0)
+            {
+                extraMods.RemoveAt(i);
+                manifestStore?.RemoveOwner(InstalledManifestOwnerIds.ForExtraMod(item.Id));
+                changed = true;
+            }
+            else if (existingMods.Count != item.InstalledMods.Count)
+            {
+                item.InstalledMods = existingMods;
+                changed = true;
+            }
+        }
+
+        for (int i = launcherCampaigns.Count - 1; i >= 0; i--)
+        {
+            var item = launcherCampaigns[i];
+            var existingMaps = FilterExistingEntries(mapsRoot, item.InstalledMaps);
+            if (existingMaps.Count == 0)
+            {
+                launcherCampaigns.RemoveAt(i);
+                manifestStore?.RemoveOwner(InstalledManifestOwnerIds.ForLauncherCampaign(item.Id));
+                changed = true;
+                continue;
+            }
+
+            if (existingMaps.Count != item.InstalledMaps.Count)
+            {
+                item.InstalledMaps = existingMaps;
+                changed = true;
+            }
+
+            var existingMods = FilterExistingEntries(modsRoot, item.InstalledMods);
+            if (existingMods.Count != item.InstalledMods.Count)
+            {
+                item.InstalledMods = existingMods;
+                changed = true;
+            }
+
+            if (item.AvailableMaps.Count > 0)
+            {
+                var existingAvailable = FilterExistingEntries(mapsRoot, item.AvailableMaps);
+                if (existingAvailable.Count > 0 && existingAvailable.Count != item.AvailableMaps.Count)
+                {
+                    item.AvailableMaps = existingAvailable;
+                    changed = true;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.LauncherMapRelativePath))
+            {
+                bool launcherExists = PathSafety.TryCombineUnderRoot(mapsRoot, item.LauncherMapRelativePath, out var launcherFull)
+                                      && (File.Exists(launcherFull) || Directory.Exists(launcherFull));
+                if (!launcherExists)
+                {
+                    item.LauncherMapRelativePath = item.AvailableMaps.FirstOrDefault() ?? existingMaps[0];
+                    changed = true;
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    private static List<string> FilterExistingEntries(string rootDir, IEnumerable<string> relativePaths)
+    {
+        var kept = new List<string>();
+        foreach (var rel in relativePaths)
+        {
+            if (PathSafety.TryCombineUnderRoot(rootDir, rel, out var full) &&
+                (File.Exists(full) || Directory.Exists(full)))
+            {
+                kept.Add(rel);
+            }
+        }
+        return kept;
+    }
+
+    private static bool HasCampaignMaps(CampaignType campaign, string folder, string sc2RootPath)
     {
         if (campaign == CampaignType.WoL)
         {
-            return Directory.EnumerateFiles(folder, "*.SC2Map", SearchOption.TopDirectoryOnly).Any();
+            return Directory.Exists(folder) &&
+                   Directory.EnumerateFileSystemEntries(folder, "*.SC2Map", new EnumerationOptions
+                   {
+                       RecurseSubdirectories = false,
+                       IgnoreInaccessible = true,
+                       AttributesToSkip = FileAttributes.ReparsePoint
+                   }).Any();
         }
 
-        return Directory.EnumerateFiles(folder, "*.SC2Map", SearchOption.AllDirectories).Any();
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+
+        if (Directory.Exists(folder) &&
+            Directory.EnumerateFileSystemEntries(folder, "*.SC2Map", options).Any())
+        {
+            return true;
+        }
+
+        if (campaign == CampaignType.LotV)
+        {
+            var prologueDir = Path.Combine(sc2RootPath, @"Maps\Campaign\voidprologue");
+            if (Directory.Exists(prologueDir) &&
+                Directory.EnumerateFileSystemEntries(prologueDir, "*.SC2Map", options).Any())
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static ActiveCampaignInfo ReadMetadataAsActive(CampaignType campaign, string metadataPath)
     {
-        var info = new ActiveCampaignInfo
+        var text = MetadataParser.DecodeTextSmart(File.ReadAllBytes(metadataPath));
+        var meta = MetadataParser.ParseCcmMetadata(text);
+
+        return new ActiveCampaignInfo
         {
             Campaign = campaign,
-            Title = "自定义战役",
-            Author = "未知",
-            Version = "-",
+            Title = !string.IsNullOrEmpty(meta.Title) ? meta.Title : "自定义战役",
+            Author = !string.IsNullOrEmpty(meta.Author) ? meta.Author : "未知",
+            Version = !string.IsNullOrEmpty(meta.Version) ? meta.Version : "-",
             FormatBadge = "CCM"
         };
-
-        foreach (var line in File.ReadLines(metadataPath))
-        {
-            var parts = line.Split('=', 2);
-            if (parts.Length != 2) continue;
-            var key = parts[0].Trim().ToLowerInvariant();
-            var val = parts[1].Trim();
-            if (key == "title" && !string.IsNullOrEmpty(val)) info.Title = val;
-            else if (key == "author" && !string.IsNullOrEmpty(val)) info.Author = val;
-            else if (key == "version" && !string.IsNullOrEmpty(val)) info.Version = val;
-        }
-
-        return info;
     }
 
     private static void ClearCampaignFolder(CampaignType campaign, string sc2RootPath, bool clearPrologue) =>

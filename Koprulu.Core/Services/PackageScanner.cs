@@ -371,7 +371,7 @@ public sealed partial class PackageScanner
                             ?? sevenZip.ReadEntryBytes(archivePath, metadataPath, ct: ct);
                 if (bytes != null)
                 {
-                    metadataText = DecodeTextSmart(bytes);
+                    metadataText = MetadataParser.DecodeTextSmart(bytes);
                 }
             }
 
@@ -431,22 +431,6 @@ public sealed partial class PackageScanner
         }
     }
 
-    private static string DecodeTextSmart(byte[] bytes)
-    {
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-
-        try
-        {
-            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            return Encoding.GetEncoding(936).GetString(bytes);
-        }
-    }
-
     public static CampaignPackage? InspectDirectory(string dirPath)
     {
         try
@@ -459,7 +443,7 @@ public sealed partial class PackageScanner
             var metadataRel = PayloadPathHelper.FindPackageMetadataPath(relativeEntries);
             if (metadataRel != null)
             {
-                var metadataText = DecodeTextSmart(File.ReadAllBytes(Path.Combine(dirPath, metadataRel.Replace('/', Path.DirectorySeparatorChar))));
+                var metadataText = MetadataParser.DecodeTextSmart(File.ReadAllBytes(Path.Combine(dirPath, metadataRel.Replace('/', Path.DirectorySeparatorChar))));
                 return BuildCcmPackage(
                     sourcePath: dirPath,
                     isDirectory: true,
@@ -599,47 +583,22 @@ public sealed partial class PackageScanner
         string metadataText,
         List<string> entryPaths)
     {
+        var meta = MetadataParser.ParseCcmMetadata(metadataText);
         var pkg = new CampaignPackage
         {
             Id = sourcePath,
-            Title = CleanTitleFromPath(sourcePath),
+            Title = !string.IsNullOrEmpty(meta.Title) ? meta.Title : CleanTitleFromPath(sourcePath),
+            Author = !string.IsNullOrEmpty(meta.Author) ? meta.Author : "未知",
+            Version = !string.IsNullOrEmpty(meta.Version) ? meta.Version : "-",
+            Description = meta.Description ?? string.Empty,
+            Campaign = meta.Campaign,
+            HasLotvPrologue = meta.HasLotvPrologue,
             Format = PackageFormat.Ccm,
             SourcePath = sourcePath,
             IsDirectory = isDirectory,
             SizeBytes = sizeBytes,
             LastModified = lastModified
         };
-
-        foreach (var rawLine in metadataText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
-        {
-            var parts = rawLine.Split('=', 2);
-            if (parts.Length != 2) continue;
-
-            var key = parts[0].Trim().ToLowerInvariant();
-            var val = parts[1].Trim();
-            switch (key)
-            {
-                case "title" when !string.IsNullOrEmpty(val):
-                    pkg.Title = val;
-                    break;
-                case "desc":
-                    pkg.Description = val;
-                    break;
-                case "campaign":
-                    pkg.Campaign = CampaignTypeExtensions.ParseFromMetadata(val);
-                    break;
-                case "version" when !string.IsNullOrEmpty(val):
-                    pkg.Version = val;
-                    break;
-                case "author" when !string.IsNullOrEmpty(val):
-                    pkg.Author = val;
-                    break;
-                case "lotvprologue":
-                    pkg.HasLotvPrologue = val.Equals("yes", StringComparison.OrdinalIgnoreCase)
-                                         || val.Equals("true", StringComparison.OrdinalIgnoreCase);
-                    break;
-            }
-        }
 
         var mapPaths = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths);
         PopulateEntryStats(pkg, entryPaths, mapPaths.Count);

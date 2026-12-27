@@ -454,6 +454,17 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (!IsSc2PathValid) return;
 
+        if (CampaignInstaller.ReconcileStateWithDisk(
+                Sc2Path,
+                _settings.InstalledExtraMods,
+                _settings.InstalledLauncherCampaigns,
+                _settingsService.ManifestStore))
+        {
+            _settingsService.SaveSettings(_settings);
+            RefreshExtraMods();
+            RefreshLauncherCampaigns();
+        }
+
         _activeState = CampaignInstaller.DetectActiveCampaigns(Sc2Path, _activeState);
         _settingsService.SaveActiveState(_activeState);
 
