@@ -1225,6 +1225,24 @@ public sealed class KopruluTests : IDisposable
     }
 
     [Fact]
+    public void StarCraftLocator_ResolvesOfflineHotkeyLocation()
+    {
+        var docs = Path.Combine(_tempRoot, "DocsHotkeys");
+        var missing = StarCraftLocator.ResolveOfflineHotkeyLocation(docs);
+        Assert.NotNull(missing);
+        Assert.False(missing.Value.DefaultHotkeyFileExists);
+        Assert.Equal(Path.Combine(docs, "StarCraft II", "Hotkeys"), missing.Value.HotkeysDirectory);
+
+        Directory.CreateDirectory(missing.Value.HotkeysDirectory);
+        File.WriteAllText(missing.Value.DefaultHotkeyFilePath, "[Hotkeys]\nTargetChoose=LeftMouseButton,R\n");
+
+        var present = StarCraftLocator.ResolveOfflineHotkeyLocation(docs);
+        Assert.NotNull(present);
+        Assert.True(present.Value.DefaultHotkeyFileExists);
+        Assert.Equal(missing.Value.DefaultHotkeyFilePath, present.Value.DefaultHotkeyFilePath);
+    }
+
+    [Fact]
     public void SettingsService_PersistsWindowLayoutState()
     {
         var configDir = Path.Combine(_tempRoot, "WindowLayoutConfig");

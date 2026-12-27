@@ -925,6 +925,54 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void OpenOfflineHotkeysGuide()
+    {
+        var location = StarCraftLocator.ResolveOfflineHotkeyLocation();
+        if (location is not { } info)
+        {
+            AppDialog.ShowInfo("未能定位系统的“文档”目录。", "离线快捷键");
+            return;
+        }
+
+        string message = info.DefaultHotkeyFileExists
+            ? $"Switcher 战役以离线模式运行，快捷键独立保存在文档根目录（不会影响战网账号方案）：\n" +
+              $"• 配置文件：{info.DefaultHotkeyFilePath}\n\n" +
+              "设置多键「快捷释法」步骤：\n" +
+              "1. 用记事本打开 0_Default.SC2Hotkeys\n" +
+              "2. 在 [Hotkeys] 下修改 TargetChoose= 行，用英文逗号添加按键，例如：\n" +
+              "   TargetChoose=LeftMouseButton,Q,W,E,R,T,A,S,D,F\n" +
+              "3. 保存后重启游戏或重开对局生效；改好后切勿再到游戏内界面重绑「选择技能或 AI 目标」，否则多键配置会被覆盖回单键。"
+            : $"Switcher 战役以离线模式运行，快捷键独立保存在文档根目录（不会影响战网账号方案）：\n" +
+              $"• 目标目录：{info.HotkeysDirectory}\n\n" +
+              "当前尚未检测到 0_Default.SC2Hotkeys，可按以下步骤配置多键「快捷释法」：\n" +
+              "1. 先启动一次 Switcher 战役，在游戏内「选项 → 快捷键」随意修改并保存一次以生成该文件；\n" +
+              "2. 用记事本打开 0_Default.SC2Hotkeys，在 [Hotkeys] 下修改 TargetChoose= 行，例如：\n" +
+              "   TargetChoose=LeftMouseButton,Q,W,E,R,T,A,S,D,F\n" +
+              "3. 改好后切勿再到游戏内界面重绑「选择技能或 AI 目标」，否则会被覆盖回单键。";
+
+        bool openTarget = AppDialog.ConfirmYesNo(
+            message,
+            "Switcher 离线快捷键 / 快捷释法",
+            AppDialogIcon.Info,
+            yesText: info.DefaultHotkeyFileExists ? "定位文件" : "打开目录",
+            noText: "关闭");
+
+        if (!openTarget) return;
+
+        if (info.DefaultHotkeyFileExists)
+        {
+            if (HandleShellLaunchResult(_shellLauncher.TryRevealInExplorer(info.DefaultHotkeyFilePath), "定位快捷键文件失败"))
+            {
+                AppendLog($"已定位离线快捷键文件: {info.DefaultHotkeyFilePath}");
+            }
+        }
+        else if (HandleShellLaunchResult(_shellLauncher.TryOpenDirectory(info.HotkeysDirectory), "打开快捷键目录失败"))
+        {
+            AppendLog($"已打开离线快捷键目录: {info.HotkeysDirectory}");
+        }
+    }
+
+    [RelayCommand]
     private void ResetUiSettings()
     {
         if (!AppDialog.ConfirmYesNo(

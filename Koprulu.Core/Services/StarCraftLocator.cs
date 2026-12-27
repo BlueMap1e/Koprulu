@@ -3,6 +3,12 @@ using Microsoft.Win32;
 
 namespace Koprulu.Core.Services;
 
+public readonly record struct OfflineHotkeyLocation(
+    string Sc2DocumentsDirectory,
+    string HotkeysDirectory,
+    string DefaultHotkeyFilePath,
+    bool DefaultHotkeyFileExists);
+
 public static class StarCraftLocator
 {
     private static readonly string[] CommonPaths =
@@ -153,6 +159,24 @@ public static class StarCraftLocator
         }
 
         return Directory.Exists(accountsDir) ? accountsDir : sc2Docs;
+    }
+
+    public static OfflineHotkeyLocation? ResolveOfflineHotkeyLocation(string? documentsRoot = null)
+    {
+        var docs = string.IsNullOrWhiteSpace(documentsRoot)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+            : documentsRoot;
+        if (string.IsNullOrWhiteSpace(docs))
+            return null;
+
+        var sc2Docs = Path.Combine(docs, "StarCraft II");
+        var hotkeysDir = Path.Combine(sc2Docs, "Hotkeys");
+        var defaultHotkeyFile = Path.Combine(hotkeysDir, "0_Default.SC2Hotkeys");
+        return new OfflineHotkeyLocation(
+            sc2Docs,
+            hotkeysDir,
+            defaultHotkeyFile,
+            File.Exists(defaultHotkeyFile));
     }
 
     public static bool IsStarCraftRunning()

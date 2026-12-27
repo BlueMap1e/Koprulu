@@ -206,10 +206,22 @@
                         <!-- Installed Launcher Campaigns -->
                         <StackPanel Margin="0,8,12,8"
                                     Visibility="{Binding HasInstalledLauncherCampaigns, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="已安装的独立地图战役（SC2Switcher 直启 · 支持多套并存）"
-                                       FontSize="15"
-                                       FontWeight="SemiBold"
-                                       Margin="0,0,0,8" />
+                            <DockPanel Margin="0,0,0,8">
+                                <ui:Button DockPanel.Dock="Right"
+                                           Content="离线快捷键"
+                                           Appearance="Secondary"
+                                           Padding="10,5"
+                                           FontSize="12"
+                                           Icon="{ui:SymbolIcon DesktopKeyboard24}"
+                                           ToolTip="查看 Switcher 离线模式快捷键目录与多键快捷释法设置指引"
+                                           Command="{Binding OpenOfflineHotkeysGuideCommand}" />
+                                <TextBlock Text="已安装的独立地图战役（SC2Switcher 直启 · 支持多套并存）"
+                                           FontSize="15"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           Margin="0,0,10,0" />
+                            </DockPanel>
                             <ItemsControl ItemsSource="{Binding InstalledLauncherCampaigns}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
