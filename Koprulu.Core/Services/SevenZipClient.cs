@@ -13,10 +13,10 @@ namespace Koprulu.Core.Services;
 /// </summary>
 public sealed partial class SevenZipClient : ISevenZipService
 {
-    [GeneratedRegex(@"(?:解压)?(?:密码|口令)\s*[:：=]?\s*([A-Za-z0-9_.\-@!#]{1,24})", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:解压)?(?:密码|口令)\s*[:：=]?\s*([\u4e00-\u9fa5A-Za-z0-9_.\-@!#$%&*+]{1,24})", RegexOptions.IgnoreCase)]
     private static partial Regex ChinesePasswordRegex();
 
-    [GeneratedRegex(@"(?:^|[\s_\-\[\(（])(?:pwd|pass|pw|password)\s*[:：=]?\s*([A-Za-z0-9_.\-@!#]{1,24})", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:^|[\s_\-\[\(（])(?:(?:pwd|pw|password)\s*[:：=_\-]?\s*|pass(?:\s*[:：=]\s*|\s+|(?=[0-9])))([^\s\]\)）]{1,24})", RegexOptions.IgnoreCase)]
     private static partial Regex EnglishPasswordRegex();
 
     private static readonly (string ResourceName, string FileName)[] EmbeddedFiles =
@@ -265,14 +265,19 @@ public sealed partial class SevenZipClient : ISevenZipService
     private static string FormatPasswordSwitch(string? password) =>
         string.IsNullOrEmpty(password) ? "-p" : $"-p{password}";
 
-    private static bool IsWrongPasswordOutput(string? output)
+    internal static bool IsWrongPasswordOutput(string? output)
     {
         if (string.IsNullOrWhiteSpace(output))
             return false;
 
         return output.Contains("Wrong password", StringComparison.OrdinalIgnoreCase)
                || output.Contains("Cannot open encrypted archive", StringComparison.OrdinalIgnoreCase)
-               || output.Contains("Can not open encrypted archive", StringComparison.OrdinalIgnoreCase);
+               || output.Contains("Can not open encrypted archive", StringComparison.OrdinalIgnoreCase)
+               || output.Contains("Data Error in encrypted file", StringComparison.OrdinalIgnoreCase)
+               || output.Contains("CRC Failed in encrypted file", StringComparison.OrdinalIgnoreCase)
+               || (output.Contains("Headers Error", StringComparison.OrdinalIgnoreCase)
+                   && (output.Contains("encrypted", StringComparison.OrdinalIgnoreCase)
+                       || output.Contains("password", StringComparison.OrdinalIgnoreCase)));
     }
 
     private static async Task<string> ReadStdoutWithProgressAsync(StreamReader reader, IProgress<int>? progress)

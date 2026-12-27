@@ -106,7 +106,7 @@ public sealed class PackageImporter
         {
             dirFiles = Directory.EnumerateFiles(dirPath, "*", SearchOption.TopDirectoryOnly);
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
         {
             return;
         }
@@ -127,7 +127,7 @@ public sealed class PackageImporter
         {
             subDirs = Directory.EnumerateDirectories(dirPath, "*", SearchOption.TopDirectoryOnly);
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
         {
             return;
         }

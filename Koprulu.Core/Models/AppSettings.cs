@@ -28,6 +28,8 @@ public sealed class ActiveExtraModInfo
     public string SourcePath { get; set; } = string.Empty;
     public DateTime ActivatedAt { get; set; }
     public List<string> InstalledMods { get; set; } = [];
+    [JsonIgnore]
+    public List<string> ConflictWarnings { get; set; } = [];
 }
 
 public sealed class ActiveLauncherCampaignInfo : INotifyPropertyChanged
@@ -58,6 +60,8 @@ public sealed class ActiveLauncherCampaignInfo : INotifyPropertyChanged
     public List<string> AvailableMaps { get; set; } = [];
     public List<string> InstalledMaps { get; set; } = [];
     public List<string> InstalledMods { get; set; } = [];
+    [JsonIgnore]
+    public List<string> ConflictWarnings { get; set; } = [];
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
@@ -103,6 +107,9 @@ public sealed class ActiveCampaignInfo
     public string? SourcePath { get; set; }
     public DateTime? ActivatedAt { get; set; }
     public List<string> InstalledMods { get; set; } = [];
+    public List<string> AppliedPatches { get; set; } = [];
+    [JsonIgnore]
+    public List<string> ConflictWarnings { get; set; } = [];
     public bool IsCustom => !string.IsNullOrEmpty(SourcePath) || FormatBadge != "原版";
 }
 

@@ -2,17 +2,34 @@ using Koprulu.Core.Models;
 
 namespace Koprulu.Core.Services;
 
+public sealed record PendingEncryptedInstallResult(
+    CampaignPackage ResolvedPackage,
+    ActiveCampaignInfo? ActiveCampaign = null,
+    ActiveExtraModInfo? ExtraMod = null,
+    ActiveLauncherCampaignInfo? LauncherCampaign = null);
+
 public sealed class CampaignInstaller
 {
     private readonly ISevenZipService _sevenZip;
     private readonly InstalledManifestStore _manifestStore;
+    private readonly Func<bool> _isGameRunningCheck;
 
     public CampaignInstaller(
         ISevenZipService? sevenZipService = null,
-        InstalledManifestStore? manifestStore = null)
+        InstalledManifestStore? manifestStore = null,
+        Func<bool>? isGameRunningCheck = null)
     {
         _sevenZip = sevenZipService ?? new SevenZipClient();
         _manifestStore = manifestStore ?? new InstalledManifestStore();
+        _isGameRunningCheck = isGameRunningCheck ?? StarCraftLocator.IsStarCraftRunning;
+    }
+
+    private void EnsureGameNotRunning(bool allowWhenGameRunning)
+    {
+        if (!allowWhenGameRunning && _isGameRunningCheck())
+        {
+            throw new InvalidOperationException("检测到《星际争霸 II》或地图编辑器正在运行，请先关闭后再操作。");
+        }
     }
 
     private static readonly HashSet<string> ProtectedCampaignSubdirs = new(StringComparer.OrdinalIgnoreCase)
@@ -60,9 +77,10 @@ public sealed class CampaignInstaller
         CancellationToken ct = default,
         IEnumerable<string>? protectedMods = null,
         string? archivePassword = null,
-        bool preserveExistingMaps = false)
+        bool preserveExistingMaps = false,
+        bool allowWhenGameRunning = false)
     {
-        if (package.Campaign == CampaignType.Unknown)
+        if (package.Campaign == CampaignType.Unknown && !(package.IsMetadataEncrypted && !package.IsDirectory))
             throw new InvalidOperationException("无法确定该战役包的所属战役，请先在战役库中指定战役分类。");
 
         if (!StarCraftLocator.IsValidStarCraftDirectory(sc2RootPath))
@@ -70,6 +88,7 @@ public sealed class CampaignInstaller
 
         return await Task.Run(() =>
         {
+            EnsureGameNotRunning(allowWhenGameRunning);
             progress?.Report(new InstallProgress { Percentage = 5, Message = "正在校验游戏目录..." });
             EnsureGameDirectories(sc2RootPath);
 
@@ -78,6 +97,7 @@ public sealed class CampaignInstaller
             {
                 string sourceDir;
                 bool moveFromStaging;
+                var effectivePackage = package;
                 if (package.IsDirectory)
                 {
                     if (!Directory.Exists(package.SourcePath))
@@ -94,34 +114,42 @@ public sealed class CampaignInstaller
                     if (PathSafety.EnumerateFilesSkippingReparsePoints(stagingDir, ct).Count == 0)
                         throw new InvalidOperationException("压缩包中未包含任何有效文件，已保留原有战役。");
 
+                    if (package.IsMetadataEncrypted)
+                    {
+                        effectivePackage = BackfillEncryptedCcmMetadata(package, stagingDir);
+                    }
+
+                    if (effectivePackage.Campaign == CampaignType.Unknown)
+                        throw new InvalidOperationException("无法确定该战役包的所属战役，请先在战役库中指定战役分类。");
+
                     sourceDir = stagingDir;
                     moveFromStaging = true;
                 }
 
-                var ownerId = InstalledManifestOwnerIds.ForSlot(package.Campaign);
+                var ownerId = InstalledManifestOwnerIds.ForSlot(effectivePackage.Campaign);
                 using var tx = new FileTransactionEngine(
                     FileTransactionEngine.CreateBackupRoot(sc2RootPath),
                     targetRoot: sc2RootPath,
                     manifestStore: _manifestStore,
                     ownerId: ownerId,
-                    ownerTitle: package.Title,
-                    ownerSourcePath: package.SourcePath,
+                    ownerTitle: effectivePackage.Title,
+                    ownerSourcePath: effectivePackage.SourcePath,
                     mergeWithExistingManifest: preserveExistingMaps);
                 try
                 {
                     if (!preserveExistingMaps)
                     {
-                        progress?.Report(new InstallProgress { Percentage = 66, Message = $"正在备份并清理 {package.Campaign.ToDisplayName()} 旧战役文件..." });
-                        BackupAndClearCampaignFolder(package.Campaign, sc2RootPath, clearPrologue: package.HasLotvPrologue, tx);
+                        progress?.Report(new InstallProgress { Percentage = 66, Message = $"正在备份并清理 {effectivePackage.Campaign.ToDisplayName()} 旧战役文件..." });
+                        BackupAndClearCampaignFolder(effectivePackage.Campaign, sc2RootPath, clearPrologue: effectivePackage.Campaign == CampaignType.LotV, tx);
                     }
                     else
                     {
-                        progress?.Report(new InstallProgress { Percentage = 66, Message = $"正在准备向 {package.Campaign.ToDisplayName()} 增量覆盖..." });
+                        progress?.Report(new InstallProgress { Percentage = 66, Message = $"正在准备向 {effectivePackage.Campaign.ToDisplayName()} 增量覆盖..." });
                     }
 
                     var deployResult = DeployFromSourceDirectory(
                         sourceDir,
-                        package,
+                        effectivePackage,
                         sc2RootPath,
                         progress,
                         ct,
@@ -131,13 +159,17 @@ public sealed class CampaignInstaller
                         tx: tx);
 
                     var installedMods = deployResult.InstalledMods;
+                    ActiveCampaignInfo? previousInfo = null;
+                    bool hasPreviousCustom = preserveExistingMaps
+                                             && currentActiveState != null
+                                             && currentActiveState.TryGetValue(effectivePackage.Campaign, out previousInfo)
+                                             && previousInfo.IsCustom;
+
                     if (!preserveExistingMaps)
                     {
-                        CleanupUnusedCampaignMods(package.Campaign, sc2RootPath, currentActiveState, installedMods, progress, protectedMods, tx, ownerId);
+                        CleanupUnusedCampaignMods(effectivePackage.Campaign, sc2RootPath, currentActiveState, installedMods, progress, protectedMods, tx, ownerId);
                     }
-                    else if (currentActiveState != null &&
-                             currentActiveState.TryGetValue(package.Campaign, out var previousInfo) &&
-                             previousInfo.InstalledMods.Count > 0)
+                    else if (previousInfo != null && previousInfo.InstalledMods.Count > 0)
                     {
                         installedMods = previousInfo.InstalledMods
                             .Concat(installedMods)
@@ -147,18 +179,42 @@ public sealed class CampaignInstaller
                     }
 
                     tx.Commit();
-                    progress?.Report(new InstallProgress { Percentage = 100, Message = $"已激活: {package.Title}" });
+                    progress?.Report(new InstallProgress { Percentage = 100, Message = $"已激活: {effectivePackage.Title}" });
+
+                    if (hasPreviousCustom && previousInfo != null)
+                    {
+                        var patches = previousInfo.AppliedPatches.ToList();
+                        if (!patches.Contains(effectivePackage.Title, StringComparer.OrdinalIgnoreCase))
+                        {
+                            patches.Add(effectivePackage.Title);
+                        }
+
+                        return new ActiveCampaignInfo
+                        {
+                            Campaign = effectivePackage.Campaign,
+                            Title = previousInfo.Title,
+                            Author = previousInfo.Author,
+                            Version = previousInfo.Version,
+                            FormatBadge = previousInfo.FormatBadge,
+                            SourcePath = previousInfo.SourcePath,
+                            ActivatedAt = previousInfo.ActivatedAt,
+                            InstalledMods = installedMods,
+                            AppliedPatches = patches,
+                            ConflictWarnings = deployResult.ConflictWarnings
+                        };
+                    }
 
                     return new ActiveCampaignInfo
                     {
-                        Campaign = package.Campaign,
-                        Title = package.Title,
-                        Author = package.Author,
-                        Version = package.Version,
-                        FormatBadge = package.FormatBadge,
-                        SourcePath = package.SourcePath,
+                        Campaign = effectivePackage.Campaign,
+                        Title = effectivePackage.Title,
+                        Author = effectivePackage.Author,
+                        Version = effectivePackage.Version,
+                        FormatBadge = effectivePackage.FormatBadge,
+                        SourcePath = effectivePackage.SourcePath,
                         ActivatedAt = DateTime.Now,
-                        InstalledMods = installedMods
+                        InstalledMods = installedMods,
+                        ConflictWarnings = deployResult.ConflictWarnings
                     };
                 }
                 catch
@@ -174,6 +230,289 @@ public sealed class CampaignInstaller
         }, ct);
     }
 
+    public async Task<PendingEncryptedInstallResult> InstallEncryptedPendingAsync(
+        CampaignPackage pendingPackage,
+        string sc2RootPath,
+        IReadOnlyDictionary<CampaignType, ActiveCampaignInfo>? currentActiveState = null,
+        IProgress<InstallProgress>? progress = null,
+        CancellationToken ct = default,
+        IEnumerable<string>? protectedMods = null,
+        string? archivePassword = null,
+        Func<CampaignPackage, CampaignType?>? campaignResolver = null,
+        Func<CampaignPackage, bool>? partialPatchDecider = null,
+        bool allowWhenGameRunning = false)
+    {
+        if (!StarCraftLocator.IsValidStarCraftDirectory(sc2RootPath))
+            throw new DirectoryNotFoundException($"无效的星际争霸 II 目录: {sc2RootPath}");
+
+        return await Task.Run(() =>
+        {
+            EnsureGameNotRunning(allowWhenGameRunning);
+            progress?.Report(new InstallProgress { Percentage = 5, Message = "正在校验游戏目录..." });
+            EnsureGameDirectories(sc2RootPath);
+
+            string? stagingDir = null;
+            try
+            {
+                stagingDir = ExtractArchiveToStaging(pendingPackage.SourcePath, sc2RootPath, progress, ct, archivePassword);
+                if (PathSafety.EnumerateFilesSkippingReparsePoints(stagingDir, ct).Count == 0)
+                    throw new InvalidOperationException("压缩包中未包含任何有效文件，已保留原有战役。");
+
+                var inspected = PackageScanner.InspectDirectory(stagingDir)
+                    ?? throw new InvalidOperationException("无法识别加密压缩包内容：未包含有效的 .SC2Map 或 .SC2Mod。");
+
+                var effectiveCampaign = pendingPackage.Campaign != CampaignType.Unknown
+                    ? pendingPackage.Campaign
+                    : inspected.Campaign;
+
+                if (inspected.Kind == PackageKind.Campaign && effectiveCampaign == CampaignType.Unknown)
+                {
+                    effectiveCampaign = campaignResolver?.Invoke(inspected) ?? CampaignType.Unknown;
+                }
+
+                var resolved = new CampaignPackage
+                {
+                    Id = pendingPackage.Id,
+                    Title = !string.IsNullOrWhiteSpace(pendingPackage.Title) && inspected.Format == PackageFormat.Standard
+                        ? pendingPackage.Title
+                        : inspected.Title,
+                    Author = inspected.Author,
+                    Version = inspected.Version,
+                    Description = inspected.Description,
+                    Campaign = effectiveCampaign,
+                    Format = inspected.Format,
+                    Kind = inspected.Kind,
+                    SourcePath = pendingPackage.SourcePath,
+                    IsDirectory = false,
+                    HasLotvPrologue = inspected.HasLotvPrologue,
+                    MapCount = inspected.MapCount,
+                    MapsSubdir = inspected.MapsSubdir,
+                    LauncherMapRelativePath = inspected.LauncherMapRelativePath,
+                    SwitcherMapCandidates = [.. inspected.SwitcherMapCandidates],
+                    ModDependencies = [.. inspected.ModDependencies],
+                    IsEncrypted = true,
+                    SizeBytes = pendingPackage.SizeBytes,
+                    LastModified = pendingPackage.LastModified
+                };
+
+                if (resolved.IsModPatch)
+                {
+                    var ownerId = InstalledManifestOwnerIds.ForExtraMod(resolved.Id);
+                    using var tx = new FileTransactionEngine(
+                        FileTransactionEngine.CreateBackupRoot(sc2RootPath),
+                        targetRoot: sc2RootPath,
+                        manifestStore: _manifestStore,
+                        ownerId: ownerId,
+                        ownerTitle: resolved.Title,
+                        ownerSourcePath: resolved.SourcePath);
+                    try
+                    {
+                        var deploy = DeployFromSourceDirectory(stagingDir, resolved, sc2RootPath, progress, ct, modsOnly: true, startPct: 65, moveFromStaging: true, tx: tx);
+                        if (deploy.InstalledMods.Count == 0)
+                            throw new InvalidOperationException("该补丁包中未找到可部署的 .SC2Mod 文件。");
+                        tx.Commit();
+                        progress?.Report(new InstallProgress { Percentage = 100, Message = $"已安装 Mod 补丁: {resolved.Title}" });
+                        return new PendingEncryptedInstallResult(
+                            resolved,
+                            ExtraMod: new ActiveExtraModInfo
+                            {
+                                Id = resolved.Id,
+                                Title = resolved.Title,
+                                SourcePath = resolved.SourcePath,
+                                ActivatedAt = DateTime.Now,
+                                InstalledMods = deploy.InstalledMods,
+                                ConflictWarnings = deploy.ConflictWarnings
+                            });
+                    }
+                    catch
+                    {
+                        tx.Rollback();
+                        throw;
+                    }
+                }
+
+                if (resolved.IsLauncherCampaign)
+                {
+                    var ownerId = InstalledManifestOwnerIds.ForLauncherCampaign(resolved.Id);
+                    using var tx = new FileTransactionEngine(
+                        FileTransactionEngine.CreateBackupRoot(sc2RootPath),
+                        targetRoot: sc2RootPath,
+                        manifestStore: _manifestStore,
+                        ownerId: ownerId,
+                        ownerTitle: resolved.Title,
+                        ownerSourcePath: resolved.SourcePath);
+                    try
+                    {
+                        var deploy = DeployFromSourceDirectory(stagingDir, resolved, sc2RootPath, progress, ct, modsOnly: false, startPct: 65, moveFromStaging: true, tx: tx);
+                        if (deploy.InstalledMaps.Count == 0)
+                            throw new InvalidOperationException("该 Switcher 战役包中未找到可部署的 Maps 子目录地图。");
+                        tx.Commit();
+                        progress?.Report(new InstallProgress { Percentage = 100, Message = $"已安装 Switcher 战役: {resolved.Title}" });
+                        return new PendingEncryptedInstallResult(
+                            resolved,
+                            LauncherCampaign: new ActiveLauncherCampaignInfo
+                            {
+                                Id = resolved.Id,
+                                Title = resolved.Title,
+                                Campaign = resolved.Campaign,
+                                SourcePath = resolved.SourcePath,
+                                MapsSubdir = resolved.MapsSubdir ?? string.Empty,
+                                LauncherMapRelativePath = (resolved.LauncherMapRelativePath ?? deploy.InstalledMaps[0]).Replace('/', Path.DirectorySeparatorChar),
+                                ActivatedAt = DateTime.Now,
+                                AvailableMaps = resolved.SwitcherMapCandidates.Select(m => m.Replace('/', Path.DirectorySeparatorChar)).ToList(),
+                                InstalledMaps = deploy.InstalledMaps,
+                                InstalledMods = deploy.InstalledMods,
+                                ConflictWarnings = deploy.ConflictWarnings
+                            });
+                    }
+                    catch
+                    {
+                        tx.Rollback();
+                        throw;
+                    }
+                }
+
+                if (resolved.Campaign == CampaignType.Unknown)
+                    throw new InvalidOperationException("无法确定该解密战役包的所属战役，请先在战役库中指定战役分类。");
+
+                bool preserveExistingMaps = resolved.IsPartialCampaignWarning && (partialPatchDecider?.Invoke(resolved) ?? false);
+                var slotOwnerId = InstalledManifestOwnerIds.ForSlot(resolved.Campaign);
+                using var slotTx = new FileTransactionEngine(
+                    FileTransactionEngine.CreateBackupRoot(sc2RootPath),
+                    targetRoot: sc2RootPath,
+                    manifestStore: _manifestStore,
+                    ownerId: slotOwnerId,
+                    ownerTitle: resolved.Title,
+                    ownerSourcePath: resolved.SourcePath,
+                    mergeWithExistingManifest: preserveExistingMaps);
+                try
+                {
+                    if (!preserveExistingMaps)
+                    {
+                        progress?.Report(new InstallProgress { Percentage = 66, Message = $"正在备份并清理 {resolved.Campaign.ToDisplayName()} 旧战役文件..." });
+                        BackupAndClearCampaignFolder(resolved.Campaign, sc2RootPath, clearPrologue: resolved.Campaign == CampaignType.LotV, slotTx);
+                    }
+
+                    var deploy = DeployFromSourceDirectory(stagingDir, resolved, sc2RootPath, progress, ct, modsOnly: false, startPct: 68, moveFromStaging: true, tx: slotTx);
+                    var installedMods = deploy.InstalledMods;
+                    ActiveCampaignInfo? previousInfo = null;
+                    bool hasPreviousCustom = preserveExistingMaps
+                                             && currentActiveState != null
+                                             && currentActiveState.TryGetValue(resolved.Campaign, out previousInfo)
+                                             && previousInfo.IsCustom;
+
+                    if (!preserveExistingMaps)
+                    {
+                        CleanupUnusedCampaignMods(resolved.Campaign, sc2RootPath, currentActiveState, installedMods, progress, protectedMods, slotTx, slotOwnerId);
+                    }
+                    else if (previousInfo != null && previousInfo.InstalledMods.Count > 0)
+                    {
+                        installedMods = previousInfo.InstalledMods
+                            .Concat(installedMods)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .OrderBy(m => m, StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                    }
+
+                    slotTx.Commit();
+                    progress?.Report(new InstallProgress { Percentage = 100, Message = $"已激活: {resolved.Title}" });
+
+                    ActiveCampaignInfo activeInfo;
+                    if (hasPreviousCustom && previousInfo != null)
+                    {
+                        var patches = previousInfo.AppliedPatches.ToList();
+                        if (!patches.Contains(resolved.Title, StringComparer.OrdinalIgnoreCase))
+                            patches.Add(resolved.Title);
+
+                        activeInfo = new ActiveCampaignInfo
+                        {
+                            Campaign = resolved.Campaign,
+                            Title = previousInfo.Title,
+                            Author = previousInfo.Author,
+                            Version = previousInfo.Version,
+                            FormatBadge = previousInfo.FormatBadge,
+                            SourcePath = previousInfo.SourcePath,
+                            ActivatedAt = previousInfo.ActivatedAt,
+                            InstalledMods = installedMods,
+                            AppliedPatches = patches,
+                            ConflictWarnings = deploy.ConflictWarnings
+                        };
+                    }
+                    else
+                    {
+                        activeInfo = new ActiveCampaignInfo
+                        {
+                            Campaign = resolved.Campaign,
+                            Title = resolved.Title,
+                            Author = resolved.Author,
+                            Version = resolved.Version,
+                            FormatBadge = resolved.FormatBadge,
+                            SourcePath = resolved.SourcePath,
+                            ActivatedAt = DateTime.Now,
+                            InstalledMods = installedMods,
+                            ConflictWarnings = deploy.ConflictWarnings
+                        };
+                    }
+
+                    return new PendingEncryptedInstallResult(resolved, ActiveCampaign: activeInfo);
+                }
+                catch
+                {
+                    slotTx.Rollback();
+                    throw;
+                }
+            }
+            finally
+            {
+                CleanupStagingDirectoryBestEffort(stagingDir);
+            }
+        }, ct);
+    }
+
+    private static CampaignPackage BackfillEncryptedCcmMetadata(CampaignPackage original, string stagingDir)
+    {
+        var entries = PathSafety.EnumerateFilesSkippingReparsePoints(stagingDir)
+            .Select(f => PayloadPathHelper.Normalize(Path.GetRelativePath(stagingDir, f)))
+            .ToList();
+        var metaRel = PayloadPathHelper.FindPackageMetadataPath(entries);
+        if (metaRel == null)
+            return original;
+
+        var metaFile = Path.Combine(stagingDir, metaRel.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(metaFile))
+            return original;
+
+        var text = MetadataParser.DecodeTextSmart(File.ReadAllBytes(metaFile));
+        var meta = MetadataParser.ParseCcmMetadata(text);
+        var resolvedCampaign = original.Campaign != CampaignType.Unknown
+            ? original.Campaign
+            : (meta.Campaign != CampaignType.Unknown ? meta.Campaign : PackageScanner.InferCampaignFromPaths(entries));
+
+        return new CampaignPackage
+        {
+            Id = original.Id,
+            Title = !string.IsNullOrWhiteSpace(meta.Title) ? meta.Title : original.Title,
+            Author = !string.IsNullOrWhiteSpace(meta.Author) ? meta.Author : "未知",
+            Version = !string.IsNullOrWhiteSpace(meta.Version) ? meta.Version : original.Version,
+            Description = meta.Description ?? original.Description,
+            Campaign = resolvedCampaign,
+            Format = PackageFormat.Ccm,
+            Kind = original.Kind,
+            SourcePath = original.SourcePath,
+            IsDirectory = original.IsDirectory,
+            HasLotvPrologue = original.HasLotvPrologue || meta.HasLotvPrologue,
+            MapCount = original.MapCount,
+            MapsSubdir = original.MapsSubdir,
+            LauncherMapRelativePath = original.LauncherMapRelativePath,
+            SwitcherMapCandidates = [.. original.SwitcherMapCandidates],
+            ModDependencies = [.. original.ModDependencies],
+            IsEncrypted = original.IsEncrypted,
+            IsMetadataEncrypted = false,
+            SizeBytes = original.SizeBytes,
+            LastModified = original.LastModified
+        };
+    }
+
     public async Task<ActiveCampaignInfo> RestoreDefaultAsync(
         CampaignType campaign,
         string sc2RootPath,
@@ -187,13 +526,15 @@ public sealed class CampaignInstaller
         IReadOnlyDictionary<CampaignType, ActiveCampaignInfo>? currentActiveState,
         IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default,
-        IEnumerable<string>? protectedMods = null)
+        IEnumerable<string>? protectedMods = null,
+        bool allowWhenGameRunning = false)
     {
         if (campaign == CampaignType.Unknown)
             throw new ArgumentException("无效的战役类型", nameof(campaign));
 
         return await Task.Run(() =>
         {
+            EnsureGameNotRunning(allowWhenGameRunning);
             progress?.Report(new InstallProgress { Percentage = 20, Message = $"正在清理 {campaign.ToDisplayName()} 自定义地图..." });
             EnsureGameDirectories(sc2RootPath);
             var ownerId = InstalledManifestOwnerIds.ForSlot(campaign);
@@ -224,18 +565,21 @@ public sealed class CampaignInstaller
         string sc2RootPath,
         IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default,
-        string? archivePassword = null)
+        string? archivePassword = null,
+        bool allowWhenGameRunning = false)
     {
         if (!StarCraftLocator.IsValidStarCraftDirectory(sc2RootPath))
             throw new DirectoryNotFoundException($"无效的星际争霸 II 目录: {sc2RootPath}");
 
         return await Task.Run(() =>
         {
+            EnsureGameNotRunning(allowWhenGameRunning);
             progress?.Report(new InstallProgress { Percentage = 10, Message = "正在校验 Mods 目录..." });
             EnsureGameDirectories(sc2RootPath);
 
             var modsRoot = Path.Combine(sc2RootPath, "Mods");
             List<string> installedMods;
+            List<string> conflictWarnings = [];
             string? stagingDir = null;
 
             try
@@ -263,6 +607,7 @@ public sealed class CampaignInstaller
                         var modName = Path.GetFileName(modPackage.SourcePath);
                         CleanConflictingPayloadTarget(modsRoot, modName, isFolderPayload: false, tx);
                         var destPath = PathSafety.CombineUnderRoot(modsRoot, modName);
+                        DetectModFileConflict(modPackage.SourcePath, destPath, modName, conflictWarnings);
                         progress?.Report(new InstallProgress { Percentage = 60, Message = $"正在部署 Mod: {modName}" });
                         CopyFileOverwrite(modPackage.SourcePath, destPath, tx);
                         installedMods = [modName];
@@ -286,13 +631,17 @@ public sealed class CampaignInstaller
                     }
                     else if (isArchive && stagingDir != null)
                     {
-                        installedMods = DeployFromSourceDirectory(
-                            stagingDir, modPackage, sc2RootPath, progress, ct, modsOnly: true, startPct: 65, moveFromStaging: true, tx: tx).InstalledMods;
+                        var deploy = DeployFromSourceDirectory(
+                            stagingDir, modPackage, sc2RootPath, progress, ct, modsOnly: true, startPct: 65, moveFromStaging: true, tx: tx);
+                        installedMods = deploy.InstalledMods;
+                        conflictWarnings = deploy.ConflictWarnings;
                     }
                     else
                     {
-                        installedMods = DeployFromSourceDirectory(
-                            modPackage.SourcePath, modPackage, sc2RootPath, progress, ct, modsOnly: true, startPct: 20, moveFromStaging: false, tx: tx).InstalledMods;
+                        var deploy = DeployFromSourceDirectory(
+                            modPackage.SourcePath, modPackage, sc2RootPath, progress, ct, modsOnly: true, startPct: 20, moveFromStaging: false, tx: tx);
+                        installedMods = deploy.InstalledMods;
+                        conflictWarnings = deploy.ConflictWarnings;
                     }
 
                     if (installedMods.Count == 0)
@@ -306,7 +655,8 @@ public sealed class CampaignInstaller
                         Title = modPackage.Title,
                         SourcePath = modPackage.SourcePath,
                         ActivatedAt = DateTime.Now,
-                        InstalledMods = installedMods
+                        InstalledMods = installedMods,
+                        ConflictWarnings = conflictWarnings
                     };
                 }
                 catch
@@ -327,7 +677,8 @@ public sealed class CampaignInstaller
         string sc2RootPath,
         IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default,
-        string? archivePassword = null)
+        string? archivePassword = null,
+        bool allowWhenGameRunning = false)
     {
         if (!package.IsLauncherCampaign || string.IsNullOrWhiteSpace(package.LauncherMapRelativePath))
             throw new InvalidOperationException("该包不是有效的 Switcher 独立地图战役包。");
@@ -337,6 +688,7 @@ public sealed class CampaignInstaller
 
         return await Task.Run(() =>
         {
+            EnsureGameNotRunning(allowWhenGameRunning);
             progress?.Report(new InstallProgress { Percentage = 10, Message = "正在校验 Maps 与 Mods 目录..." });
             EnsureGameDirectories(sc2RootPath);
 
@@ -399,7 +751,8 @@ public sealed class CampaignInstaller
                             .Select(m => m.Replace('/', Path.DirectorySeparatorChar))
                             .ToList(),
                         InstalledMaps = deployResult.InstalledMaps,
-                        InstalledMods = deployResult.InstalledMods
+                        InstalledMods = deployResult.InstalledMods,
+                        ConflictWarnings = deployResult.ConflictWarnings
                     };
                 }
                 catch
@@ -428,6 +781,7 @@ public sealed class CampaignInstaller
 
         await Task.Run(() =>
         {
+            EnsureGameNotRunning(allowWhenGameRunning: false);
             var ownerId = InstalledManifestOwnerIds.ForLauncherCampaign(launcherInfo.Id);
             var remainingList = remainingLauncherCampaigns?.ToList() ?? [];
             var protectedMapFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -491,6 +845,7 @@ public sealed class CampaignInstaller
 
         await Task.Run(() =>
         {
+            EnsureGameNotRunning(allowWhenGameRunning: false);
             var ownerId = InstalledManifestOwnerIds.ForExtraMod(modInfo.Id);
             var modsRoot = Path.Combine(sc2RootPath, "Mods");
             foreach (var mod in modInfo.InstalledMods)
@@ -615,7 +970,8 @@ public sealed class CampaignInstaller
         IEnumerable<string> candidateMods,
         HashSet<string> modsToKeep)
     {
-        var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        var modsRoot = Path.GetFullPath(Path.Combine(sc2RootPath, "Mods"));
+        var mapsRoot = Path.GetFullPath(Path.Combine(sc2RootPath, "Maps"));
         var pathsToDelete = new List<string>();
         foreach (var mod in candidateMods)
         {
@@ -623,10 +979,25 @@ public sealed class CampaignInstaller
             pathsToDelete.Add(PathSafety.CombineUnderRoot(modsRoot, mod));
         }
 
+        var parentDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var modPath in pathsToDelete)
         {
-            if (File.Exists(modPath)) DeleteFileSafe(modPath);
-            else if (Directory.Exists(modPath)) DeleteDirectorySafe(modPath);
+            var parent = Path.GetDirectoryName(modPath);
+            if (File.Exists(modPath))
+            {
+                DeleteFileSafe(modPath);
+                if (!string.IsNullOrEmpty(parent)) parentDirs.Add(parent);
+            }
+            else if (Directory.Exists(modPath))
+            {
+                DeleteDirectorySafe(modPath);
+                if (!string.IsNullOrEmpty(parent)) parentDirs.Add(parent);
+            }
+        }
+
+        foreach (var parent in parentDirs.OrderByDescending(d => d.Length))
+        {
+            PruneEmptyParentsUpToRoots(parent, modsRoot, mapsRoot);
         }
     }
 
@@ -647,15 +1018,15 @@ public sealed class CampaignInstaller
     }
 
     /// <summary>
-    /// Moves any .SC2Mod in StarCraft II\Mods\ that is not tracked as needed by currently active campaigns
-    /// or extra Mod patches into StarCraft II\Mods\.disabled\ so StarCraft II won't load unused legacy mods.
+    /// Moves any .SC2Mod in StarCraft II\Mods\ (including nested subdirectories) that is not tracked as needed
+    /// by currently active campaigns or extra Mod patches into StarCraft II\Mods\.disabled\ so StarCraft II won't load unused legacy mods.
     /// </summary>
     public static int ArchiveUnusedMods(
         string sc2RootPath,
         IReadOnlyDictionary<CampaignType, ActiveCampaignInfo> currentActiveState,
         IEnumerable<string>? protectedMods = null)
     {
-        var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        var modsRoot = Path.GetFullPath(Path.Combine(sc2RootPath, "Mods"));
         if (!Directory.Exists(modsRoot))
             return 0;
 
@@ -663,42 +1034,114 @@ public sealed class CampaignInstaller
         foreach (var info in currentActiveState.Values)
         {
             foreach (var mod in info.InstalledMods)
-                activeMods.Add(mod);
+                activeMods.Add(mod.Replace('/', Path.DirectorySeparatorChar));
         }
         if (protectedMods != null)
         {
             foreach (var mod in protectedMods)
-                activeMods.Add(mod);
+                activeMods.Add(mod.Replace('/', Path.DirectorySeparatorChar));
         }
 
         var disabledDir = Path.Combine(modsRoot, ".disabled");
+        var parentDirsToPrune = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int movedCount = 0;
 
-        foreach (var file in Directory.EnumerateFiles(modsRoot, "*.SC2Mod", SearchOption.TopDirectoryOnly).ToList())
+        foreach (var (fullPath, relPath, isDirectory) in EnumerateModUnits(modsRoot))
         {
-            var name = Path.GetFileName(file);
-            if (activeMods.Contains(name)) continue;
+            var relKey = relPath.Replace('/', Path.DirectorySeparatorChar);
+            if (activeMods.Contains(relKey))
+                continue;
 
-            Directory.CreateDirectory(disabledDir);
-            var dest = Path.Combine(disabledDir, name);
+            var dest = PathSafety.CombineUnderRoot(disabledDir, relKey);
+            var destParent = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrEmpty(destParent))
+                Directory.CreateDirectory(destParent);
+
             if (File.Exists(dest)) DeleteFileSafe(dest);
-            File.Move(file, dest);
+            else if (Directory.Exists(dest)) DeleteDirectorySafe(dest);
+
+            if (isDirectory)
+                Directory.Move(fullPath, dest);
+            else
+                File.Move(fullPath, dest);
+
+            var srcParent = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(srcParent))
+                parentDirsToPrune.Add(srcParent);
+
             movedCount++;
         }
 
-        foreach (var dir in Directory.EnumerateDirectories(modsRoot, "*.SC2Mod", SearchOption.TopDirectoryOnly).ToList())
+        var mapsRoot = Path.GetFullPath(Path.Combine(sc2RootPath, "Maps"));
+        foreach (var parent in parentDirsToPrune.OrderByDescending(d => d.Length))
         {
-            var name = Path.GetFileName(dir);
-            if (activeMods.Contains(name)) continue;
-
-            Directory.CreateDirectory(disabledDir);
-            var dest = Path.Combine(disabledDir, name);
-            if (Directory.Exists(dest)) DeleteDirectorySafe(dest);
-            Directory.Move(dir, dest);
-            movedCount++;
+            PruneEmptyParentsUpToRoots(parent, modsRoot, mapsRoot);
         }
 
         return movedCount;
+    }
+
+    private static List<(string FullPath, string RelativePath, bool IsDirectory)> EnumerateModUnits(string modsRoot)
+    {
+        var units = new List<(string, string, bool)>();
+        var stack = new Stack<string>();
+        stack.Push(modsRoot);
+
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (PathSafety.IsReparsePoint(current))
+                continue;
+
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(current, "*.SC2Mod", SearchOption.TopDirectoryOnly).ToList();
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
+            {
+                files = [];
+            }
+
+            foreach (var file in files)
+            {
+                if (!PathSafety.IsReparsePoint(file))
+                {
+                    units.Add((file, Path.GetRelativePath(modsRoot, file), false));
+                }
+            }
+
+            IEnumerable<string> dirs;
+            try
+            {
+                dirs = Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly).ToList();
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
+            {
+                dirs = [];
+            }
+
+            foreach (var dir in dirs)
+            {
+                if (PathSafety.IsReparsePoint(dir))
+                    continue;
+
+                var name = Path.GetFileName(dir);
+                if (name.Equals(".disabled", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (name.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+                {
+                    units.Add((dir, Path.GetRelativePath(modsRoot, dir), true));
+                }
+                else
+                {
+                    stack.Push(dir);
+                }
+            }
+        }
+
+        return units;
     }
 
     private void CleanupUnusedCampaignMods(
@@ -743,7 +1186,8 @@ public sealed class CampaignInstaller
             }
         }
 
-        var modsRoot = Path.Combine(sc2RootPath, "Mods");
+        var modsRoot = Path.GetFullPath(Path.Combine(sc2RootPath, "Mods"));
+        var mapsRoot = Path.GetFullPath(Path.Combine(sc2RootPath, "Maps"));
         var pathsToDelete = new List<(string ModName, string ModPath)>();
         foreach (var oldMod in previousInfo.InstalledMods)
         {
@@ -751,26 +1195,36 @@ public sealed class CampaignInstaller
             pathsToDelete.Add((oldMod, PathSafety.CombineUnderRoot(modsRoot, oldMod)));
         }
 
+        var parentDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (oldMod, modPath) in pathsToDelete)
         {
+            var parent = Path.GetDirectoryName(modPath);
             if (tx != null)
             {
                 if (File.Exists(modPath) || Directory.Exists(modPath))
                 {
                     tx.BackupAndRemoveTarget(modPath);
                     progress?.Report(new InstallProgress { Percentage = 96, Message = $"已退回未使用 Mod: {oldMod}" });
+                    if (!string.IsNullOrEmpty(parent)) parentDirs.Add(parent);
                 }
             }
             else if (File.Exists(modPath))
             {
                 DeleteFileSafe(modPath);
                 progress?.Report(new InstallProgress { Percentage = 96, Message = $"已退回未使用 Mod: {oldMod}" });
+                if (!string.IsNullOrEmpty(parent)) parentDirs.Add(parent);
             }
             else if (Directory.Exists(modPath))
             {
                 DeleteDirectorySafe(modPath);
                 progress?.Report(new InstallProgress { Percentage = 96, Message = $"已退回未使用 Mod: {oldMod}" });
+                if (!string.IsNullOrEmpty(parent)) parentDirs.Add(parent);
             }
+        }
+
+        foreach (var parent in parentDirs.OrderByDescending(d => d.Length))
+        {
+            PruneEmptyParentsUpToRoots(parent, modsRoot, mapsRoot);
         }
     }
 
@@ -798,6 +1252,7 @@ public sealed class CampaignInstaller
                     info.SourcePath = saved.SourcePath;
                     info.ActivatedAt = saved.ActivatedAt;
                     info.InstalledMods = saved.InstalledMods;
+                    info.AppliedPatches = saved.AppliedPatches;
                 }
                 result[campaign] = info;
                 continue;
@@ -1055,6 +1510,10 @@ public sealed class CampaignInstaller
                     {
                         RemoveEntry(evoFile, isDir: false);
                     }
+                    foreach (var evoDir in Directory.EnumerateDirectories(subDir).ToList())
+                    {
+                        RemoveEntry(evoDir, isDir: true);
+                    }
                 }
                 else
                 {
@@ -1071,12 +1530,16 @@ public sealed class CampaignInstaller
                     {
                         RemoveEntry(file, isDir: false);
                     }
+                    foreach (var dir in Directory.EnumerateDirectories(prologueDir).ToList())
+                    {
+                        RemoveEntry(dir, isDir: true);
+                    }
                 }
             }
         }
     }
 
-    private sealed record DeployResult(List<string> InstalledMods, List<string> InstalledMaps);
+    private sealed record DeployResult(List<string> InstalledMods, List<string> InstalledMaps, List<string> ConflictWarnings);
 
     private static DeployResult DeployStandaloneMapFile(
         CampaignPackage package,
@@ -1091,7 +1554,7 @@ public sealed class CampaignInstaller
 
         progress?.Report(new InstallProgress { Percentage = 60, Message = $"正在部署独立地图: {Path.GetFileName(package.SourcePath)}" });
         CopyFileOverwrite(package.SourcePath, destPath, tx);
-        return new DeployResult([], [.. installedMaps]);
+        return new DeployResult([], [.. installedMaps], []);
     }
 
     private static DeployResult DeployStandaloneMapDirectory(
@@ -1125,7 +1588,7 @@ public sealed class CampaignInstaller
             CopyFileOverwrite(file, destPath, tx);
         }
 
-        return new DeployResult([], [.. installedMaps]);
+        return new DeployResult([], [.. installedMaps], []);
     }
 
     private string ExtractArchiveToStaging(
@@ -1191,14 +1654,13 @@ public sealed class CampaignInstaller
         FileTransactionEngine? tx = null)
     {
         var allFiles = PathSafety.EnumerateFilesSkippingReparsePoints(sourceDir, ct);
-        if (allFiles.Count == 0) return new DeployResult([], []);
+        if (allFiles.Count == 0) return new DeployResult([], [], []);
 
         var modsRoot = Path.Combine(sc2RootPath, "Mods");
         var mapsRoot = Path.Combine(sc2RootPath, "Maps");
         var campaignRoot = (modsOnly || package.IsLauncherCampaign)
             ? string.Empty
             : Path.Combine(sc2RootPath, package.Campaign.GetCampaignRelativeFolder());
-        var mapsCampaignBase = Path.Combine(sc2RootPath, @"Maps\Campaign");
         var prologueRoot = Path.Combine(sc2RootPath, @"Maps\Campaign\voidprologue");
 
         var normalizedList = allFiles
@@ -1212,6 +1674,8 @@ public sealed class CampaignInstaller
 
         var replacedMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var installedMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cleanedMapConflicts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var conflictWarnings = new List<string>();
 
         for (int i = 0; i < allFiles.Count; i++)
         {
@@ -1226,11 +1690,16 @@ public sealed class CampaignInstaller
             }
 
             var destPath = ResolveDestPath(
-                package, useCcmLayout, normalized, ccmPrefix, modsRoot, mapsRoot, campaignRoot, mapsCampaignBase, prologueRoot, replacedMods, installedMaps, modsOnly, tx);
+                package, useCcmLayout, normalized, ccmPrefix, modsRoot, mapsRoot, campaignRoot, prologueRoot, replacedMods, installedMaps, cleanedMapConflicts, modsOnly, tx);
 
             if (destPath == null) continue;
 
             destPath = PathSafety.EnsureUnderRoot(sc2RootPath, destPath);
+            if (destPath.StartsWith(Path.GetFullPath(modsRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                destPath.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+            {
+                DetectModFileConflict(file, destPath, Path.GetRelativePath(modsRoot, destPath), conflictWarnings);
+            }
 
             if (moveFromStaging)
                 MoveFileOverwrite(file, destPath, tx);
@@ -1240,7 +1709,28 @@ public sealed class CampaignInstaller
 
         return new DeployResult(
             [.. replacedMods.OrderBy(m => m, StringComparer.OrdinalIgnoreCase)],
-            [.. installedMaps.OrderBy(m => m, StringComparer.OrdinalIgnoreCase)]);
+            [.. installedMaps.OrderBy(m => m, StringComparer.OrdinalIgnoreCase)],
+            conflictWarnings);
+    }
+
+    private static void DetectModFileConflict(string sourceFile, string destFile, string modDisplayKey, List<string> warnings)
+    {
+        try
+        {
+            if (!File.Exists(destFile))
+                return;
+
+            var srcLen = new FileInfo(sourceFile).Length;
+            var dstLen = new FileInfo(destFile).Length;
+            if (srcLen != dstLen)
+            {
+                warnings.Add($"Mod 覆盖提示：{modDisplayKey} 与游戏目录已有同名文件大小不一致（旧 {dstLen} B -> 新 {srcLen} B），已覆盖更新。");
+            }
+        }
+        catch
+        {
+            // Conflict hint is non-fatal
+        }
     }
 
     private static string? GetCcmPrefix(IEnumerable<string> normalizedPaths)
@@ -1261,10 +1751,10 @@ public sealed class CampaignInstaller
         string modsRoot,
         string mapsRoot,
         string campaignRoot,
-        string mapsCampaignBase,
         string prologueRoot,
         HashSet<string> replacedMods,
         HashSet<string> installedMaps,
+        HashSet<string> cleanedMapConflicts,
         bool modsOnly,
         FileTransactionEngine? tx = null)
     {
@@ -1316,28 +1806,126 @@ public sealed class CampaignInstaller
                 return ResolveModDestPath(modsRoot, modPayloadRel, replacedMods, tx);
 
             if (TryStripPrefix(rel, "lotvprologue/", out var prologueRel))
-                return PathSafety.CombineUnderRoot(prologueRoot, prologueRel);
+            {
+                return package.Campaign == CampaignType.LotV
+                    ? ResolveCampaignMapDestPath(prologueRoot, prologueRel, cleanedMapConflicts, tx)
+                    : null;
+            }
 
-            return PathSafety.CombineUnderRoot(campaignRoot, rel);
+            if (package.Campaign == CampaignType.WoL && IsInsideProtectedCampaignSubdir(rel))
+                return null;
+
+            return ResolveCampaignMapDestPath(campaignRoot, rel, cleanedMapConflicts, tx);
         }
 
-        // Standard non-CCM package
+        // Standard non-CCM package (strictly isolated to package.Campaign slot)
         if (TryStripPrefix(normalized, "Mods/", out var modRel))
             return ResolveModDestPath(modsRoot, modRel, replacedMods, tx);
 
         if (TryStripPrefix(normalized, "Maps/campaign/", out var campRel))
-            return PathSafety.CombineUnderRoot(mapsCampaignBase, campRel);
+        {
+            if (!TryMapToIsolatedCampaignSlot(package.Campaign, campRel, out var isolatedRel, out var isPrologue))
+                return null;
+
+            var targetBase = isPrologue ? prologueRoot : campaignRoot;
+            return ResolveCampaignMapDestPath(targetBase, isolatedRel, cleanedMapConflicts, tx);
+        }
 
         if (package.Campaign == CampaignType.HotS && TryStripPrefix(normalized, "evolution/", out var evoRel))
-            return PathSafety.CombineUnderRoot(Path.Combine(campaignRoot, "evolution"), evoRel);
+            return ResolveCampaignMapDestPath(Path.Combine(campaignRoot, "evolution"), evoRel, cleanedMapConflicts, tx);
 
         if (PayloadPathHelper.TryExtractPayloadSegment(normalized, ".SC2Mod", out _, out var stdModPayloadRel, out _))
             return ResolveModDestPath(modsRoot, stdModPayloadRel, replacedMods, tx);
 
         if (PayloadPathHelper.TryExtractPayloadSegment(normalized, ".SC2Map", out _, out var mapRelFromPayload, out _))
-            return PathSafety.CombineUnderRoot(campaignRoot, mapRelFromPayload);
+            return ResolveCampaignMapDestPath(campaignRoot, mapRelFromPayload, cleanedMapConflicts, tx);
 
         return null;
+    }
+
+    private static bool IsInsideProtectedCampaignSubdir(string relativePath)
+    {
+        var slashIdx = relativePath.IndexOf('/');
+        if (slashIdx <= 0)
+            return false;
+
+        var firstSegment = relativePath[..slashIdx];
+        return ProtectedCampaignSubdirs.Contains(firstSegment);
+    }
+
+    private static bool TryMapToIsolatedCampaignSlot(
+        CampaignType targetCampaign,
+        string campRel,
+        out string isolatedRel,
+        out bool isPrologue)
+    {
+        isPrologue = false;
+        isolatedRel = string.Empty;
+
+        var slashIdx = campRel.IndexOf('/');
+        if (slashIdx > 0)
+        {
+            var firstSeg = campRel[..slashIdx];
+            if (ProtectedCampaignSubdirs.Contains(firstSeg))
+            {
+                var rem = campRel[(slashIdx + 1)..];
+                if (string.IsNullOrEmpty(rem))
+                    return false;
+
+                if (firstSeg.Equals("swarm", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (targetCampaign != CampaignType.HotS) return false;
+                    isolatedRel = rem;
+                    return true;
+                }
+
+                if (firstSeg.Equals("void", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (targetCampaign != CampaignType.LotV) return false;
+                    isolatedRel = rem;
+                    return true;
+                }
+
+                if (firstSeg.Equals("voidprologue", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (targetCampaign != CampaignType.LotV) return false;
+                    isPrologue = true;
+                    isolatedRel = rem;
+                    return true;
+                }
+
+                if (firstSeg.Equals("nova", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (targetCampaign != CampaignType.NCO) return false;
+                    isolatedRel = rem;
+                    return true;
+                }
+            }
+        }
+
+        // Map paths without a slot prefix (e.g. Maps/campaign/thanson01.SC2Map) stay confined to targetCampaign's slot root
+        isolatedRel = campRel;
+        return true;
+    }
+
+    private static string ResolveCampaignMapDestPath(
+        string targetBaseDir,
+        string relInsideTargetDir,
+        HashSet<string> cleanedMapConflicts,
+        FileTransactionEngine? tx)
+    {
+        var fullDest = PathSafety.CombineUnderRoot(targetBaseDir, relInsideTargetDir);
+        if (PayloadPathHelper.TryExtractPayloadSegment(relInsideTargetDir, ".SC2Map", out var mapRoot, out _, out _))
+        {
+            var conflictKey = $"{targetBaseDir}|{mapRoot}";
+            if (cleanedMapConflicts.Add(conflictKey))
+            {
+                bool isFolderMap = relInsideTargetDir.Length > mapRoot.Length;
+                CleanConflictingPayloadTarget(targetBaseDir, mapRoot.Replace('/', Path.DirectorySeparatorChar), isFolderMap, tx);
+            }
+        }
+
+        return fullDest;
     }
 
     private static string? ResolveModDestPath(
@@ -1472,7 +2060,7 @@ public sealed class CampaignInstaller
             PathSafety.DeleteDirectoryNoFollow(path);
         }, "清理目录", path);
 
-    private static void ExecuteIoWithLockHint(Action ioAction, string operation, string targetPath)
+    internal static void ExecuteIoWithLockHint(Action ioAction, string operation, string targetPath)
     {
         try
         {
@@ -1480,7 +2068,84 @@ public sealed class CampaignInstaller
         }
         catch (IOException ex)
         {
-            throw new IOException($"无法{operation} {Path.GetFileName(targetPath)}，请确认《星际争霸 II》已完全关闭。", ex);
+            throw new IOException(ClassifyIoExceptionMessage(ex, operation, targetPath), ex);
         }
+    }
+
+    internal static string ClassifyIoExceptionMessage(IOException ex, string operation, string targetPath)
+    {
+        var name = Path.GetFileName(targetPath);
+        const int ErrorSharingViolation = unchecked((int)0x80070020);
+        const int ErrorLockViolation = unchecked((int)0x80070021);
+        const int ErrorDiskFull = unchecked((int)0x80070070);
+        const int ErrorHandleDiskFull = unchecked((int)0x80070027);
+        const int ErrorFilenameExcedRange = unchecked((int)0x800700CE);
+
+        return ex.HResult switch
+        {
+            ErrorSharingViolation or ErrorLockViolation =>
+                $"无法{operation} {name}，文件正被占用，请确认《星际争霸 II》或地图编辑器已完全关闭。",
+            ErrorDiskFull or ErrorHandleDiskFull =>
+                $"无法{operation} {name}，目标磁盘空间不足。",
+            ErrorFilenameExcedRange =>
+                $"无法{operation} {name}，目标路径过长，请将游戏目录或战役包移至较短路径。",
+            _ => $"无法{operation} {name}：{ex.Message}"
+        };
+    }
+
+    public static int CleanupOrphanStagingDirectories(string? sc2RootPath = null, TimeSpan? maxAge = null, string? tempRootOverride = null)
+    {
+        var threshold = DateTime.UtcNow - (maxAge ?? TimeSpan.FromHours(1));
+        var roots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(sc2RootPath) && Directory.Exists(sc2RootPath))
+            roots.Add(sc2RootPath);
+
+        var tempRoot = string.IsNullOrWhiteSpace(tempRootOverride) ? Path.GetTempPath() : tempRootOverride;
+        if (Directory.Exists(tempRoot))
+            roots.Add(tempRoot);
+
+        int cleaned = 0;
+        foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            IEnumerable<string> dirs;
+            try
+            {
+                dirs = Directory.EnumerateDirectories(root, "*", SearchOption.TopDirectoryOnly).ToList();
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var dir in dirs)
+            {
+                var name = Path.GetFileName(dir);
+                bool isStaleTempDir =
+                    name.StartsWith(".koprulu_stage_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("Koprulu_Stage_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(".koprulu_backup_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("Koprulu_Backup_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(".koprulu_import_backup_", StringComparison.OrdinalIgnoreCase);
+
+                if (!isStaleTempDir || PathSafety.IsReparsePoint(dir))
+                    continue;
+
+                try
+                {
+                    var lastActivity = Directory.GetLastWriteTimeUtc(dir);
+                    if (lastActivity > threshold)
+                        continue;
+
+                    PathSafety.DeleteDirectoryNoFollow(dir);
+                    cleaned++;
+                }
+                catch
+                {
+                    // Skip directories still locked or inaccessible
+                }
+            }
+        }
+
+        return cleaned;
     }
 }

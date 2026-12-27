@@ -17,7 +17,8 @@ public enum PackageKind
 {
     Campaign,
     ModPatch,
-    LauncherCampaign
+    LauncherCampaign,
+    EncryptedPending
 }
 
 public sealed class CampaignPackage
@@ -32,6 +33,7 @@ public sealed class CampaignPackage
     public PackageKind Kind { get; init; } = PackageKind.Campaign;
     public bool IsModPatch => Kind == PackageKind.ModPatch;
     public bool IsLauncherCampaign => Kind == PackageKind.LauncherCampaign;
+    public bool IsEncryptedPending => Kind == PackageKind.EncryptedPending;
     public string SourcePath { get; init; } = string.Empty;
     public bool IsDirectory { get; init; }
     public bool HasLotvPrologue { get; set; }
@@ -41,6 +43,7 @@ public sealed class CampaignPackage
     public List<string> SwitcherMapCandidates { get; init; } = [];
     public List<string> ModDependencies { get; init; } = new();
     public bool IsEncrypted { get; set; }
+    public bool IsMetadataEncrypted { get; set; }
     public string? SuggestedPassword { get; set; }
     public long SizeBytes { get; init; }
     public DateTime LastModified { get; init; }
@@ -55,6 +58,7 @@ public sealed class CampaignPackage
     {
         PackageKind.ModPatch => "Mod补丁",
         PackageKind.LauncherCampaign => "Switcher",
+        PackageKind.EncryptedPending => "待解密",
         _ => Format == PackageFormat.Ccm ? "CCM" : "非CCM"
     };
     public string SourceKindLabel => IsDirectory

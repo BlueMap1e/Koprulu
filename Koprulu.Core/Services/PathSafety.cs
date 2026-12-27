@@ -187,7 +187,7 @@ internal static class PathSafety
             {
                 files = Directory.EnumerateFiles(current, "*", SearchOption.TopDirectoryOnly);
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
             {
                 continue;
             }
@@ -204,7 +204,7 @@ internal static class PathSafety
             {
                 subDirs = Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly);
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
             {
                 continue;
             }

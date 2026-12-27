@@ -245,6 +245,22 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task InitializeAsync()
     {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                int cleaned = CampaignInstaller.CleanupOrphanStagingDirectories(IsSc2PathValid ? Sc2Path : null);
+                if (cleaned > 0)
+                {
+                    AppendLog($"启动自检：已清理 {cleaned} 个过期临时暂存目录。");
+                }
+            }
+            catch
+            {
+                // Best-effort startup cleanup
+            }
+        });
+
         await ScanLibraryAsync();
     }
 
@@ -386,7 +402,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void UpdateSelectedPackageFlags()
     {
-        IsSelectedNormalCampaign = SelectedPackage?.Kind == PackageKind.Campaign;
+        IsSelectedNormalCampaign = SelectedPackage?.Kind is PackageKind.Campaign or PackageKind.EncryptedPending;
         IsSelectedModPatch = SelectedPackage?.Kind == PackageKind.ModPatch;
         IsSelectedModInstalled = SelectedPackage is { Kind: PackageKind.ModPatch } pkg &&
                                  _settings.InstalledExtraMods.Any(m => m.Id.Equals(pkg.Id, StringComparison.OrdinalIgnoreCase));
@@ -608,6 +624,7 @@ public sealed partial class MainViewModel : ObservableObject
             }
         }
 
+        bool allowWhenGameRunning = false;
         if (StarCraftLocator.IsStarCraftRunning())
         {
             var runningMsg = target.IsModPatch
@@ -617,6 +634,8 @@ public sealed partial class MainViewModel : ObservableObject
                     : "检测到《星际争霸 II》正在运行，切换战役可能导致文件被占用失败。\n是否仍要继续？";
             if (!AppDialog.ConfirmYesNo(runningMsg, "游戏正在运行", AppDialogIcon.Warning, "继续", "取消"))
                 return;
+
+            allowWhenGameRunning = true;
         }
 
         bool preserveExistingMaps = false;
@@ -657,25 +676,66 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 try
                 {
-                    if (target.IsModPatch)
+                    if (target.IsEncryptedPending)
+                    {
+                        var pendingResult = await _installer.InstallEncryptedPendingAsync(
+                            target,
+                            Sc2Path,
+                            _activeState,
+                            progress,
+                            _shutdownCts.Token,
+                            protectedMods: GetProtectedModNames(),
+                            archivePassword: archivePassword,
+                            allowWhenGameRunning: allowWhenGameRunning);
+
+                        if (pendingResult.ExtraMod is { } resolvedExtra)
+                        {
+                            _settings.InstalledExtraMods.RemoveAll(m => m.Id.Equals(resolvedExtra.Id, StringComparison.OrdinalIgnoreCase));
+                            _settings.InstalledExtraMods.Add(resolvedExtra);
+                            _settingsService.SaveSettings(_settings);
+                            RefreshExtraMods();
+                            AppendLog($"已解密并安装 Mod 补丁: {resolvedExtra.Title}（{string.Join(", ", resolvedExtra.InstalledMods)}）");
+                            foreach (var warn in resolvedExtra.ConflictWarnings) AppendLog(warn);
+                        }
+                        else if (pendingResult.LauncherCampaign is { } resolvedLauncher)
+                        {
+                            _settings.InstalledLauncherCampaigns.RemoveAll(c => c.Id.Equals(resolvedLauncher.Id, StringComparison.OrdinalIgnoreCase));
+                            _settings.InstalledLauncherCampaigns.Add(resolvedLauncher);
+                            _settingsService.SaveSettings(_settings);
+                            RefreshLauncherCampaigns();
+                            AppendLog($"已解密并安装 Switcher 战役: {resolvedLauncher.Title}（入口: {resolvedLauncher.LauncherMapRelativePath}）");
+                            foreach (var warn in resolvedLauncher.ConflictWarnings) AppendLog(warn);
+                        }
+                        else if (pendingResult.ActiveCampaign is { } resolvedActive)
+                        {
+                            _activeState[resolvedActive.Campaign] = resolvedActive;
+                            _settingsService.SaveActiveState(_activeState);
+                            RefreshActiveState();
+                            AppendLog($"已解密并激活 [{resolvedActive.Campaign.ToShortCode()}] {resolvedActive.Title} ({resolvedActive.FormatBadge})");
+                            foreach (var warn in resolvedActive.ConflictWarnings) AppendLog(warn);
+                        }
+                    }
+                    else if (target.IsModPatch)
                     {
                         var extraInfo = await _installer.InstallExtraModAsync(
-                            target, Sc2Path, progress, _shutdownCts.Token, archivePassword: archivePassword);
+                            target, Sc2Path, progress, _shutdownCts.Token, archivePassword: archivePassword, allowWhenGameRunning: allowWhenGameRunning);
                         _settings.InstalledExtraMods.RemoveAll(m => m.Id.Equals(extraInfo.Id, StringComparison.OrdinalIgnoreCase));
                         _settings.InstalledExtraMods.Add(extraInfo);
                         _settingsService.SaveSettings(_settings);
                         RefreshExtraMods();
                         AppendLog($"已安装 Mod 补丁: {target.Title}（{string.Join(", ", extraInfo.InstalledMods)}）");
+                        foreach (var warn in extraInfo.ConflictWarnings) AppendLog(warn);
                     }
                     else if (target.IsLauncherCampaign)
                     {
                         var launcherInfo = await _installer.InstallLauncherCampaignAsync(
-                            target, Sc2Path, progress, _shutdownCts.Token, archivePassword: archivePassword);
+                            target, Sc2Path, progress, _shutdownCts.Token, archivePassword: archivePassword, allowWhenGameRunning: allowWhenGameRunning);
                         _settings.InstalledLauncherCampaigns.RemoveAll(c => c.Id.Equals(launcherInfo.Id, StringComparison.OrdinalIgnoreCase));
                         _settings.InstalledLauncherCampaigns.Add(launcherInfo);
                         _settingsService.SaveSettings(_settings);
                         RefreshLauncherCampaigns();
                         AppendLog($"已安装 Switcher 战役: {target.Title}（入口: {launcherInfo.LauncherMapRelativePath}，Mod: {launcherInfo.InstalledMods.Count} 个）");
+                        foreach (var warn in launcherInfo.ConflictWarnings) AppendLog(warn);
                     }
                     else
                     {
@@ -687,12 +747,14 @@ public sealed partial class MainViewModel : ObservableObject
                             _shutdownCts.Token,
                             protectedMods: GetProtectedModNames(),
                             archivePassword: archivePassword,
-                            preserveExistingMaps: preserveExistingMaps);
-                        _activeState[target.Campaign] = activeInfo;
+                            preserveExistingMaps: preserveExistingMaps,
+                            allowWhenGameRunning: allowWhenGameRunning);
+                        _activeState[activeInfo.Campaign] = activeInfo;
                         _settingsService.SaveActiveState(_activeState);
                         RefreshActiveState();
-                        var modeTag = preserveExistingMaps ? "增量覆盖" : target.FormatBadge;
-                        AppendLog($"已激活 [{target.Campaign.ToShortCode()}] {target.Title} ({modeTag})，部署 Mod: {activeInfo.InstalledMods.Count} 个");
+                        var modeTag = preserveExistingMaps ? "增量覆盖" : activeInfo.FormatBadge;
+                        AppendLog($"已激活 [{activeInfo.Campaign.ToShortCode()}] {activeInfo.Title} ({modeTag})，部署 Mod: {activeInfo.InstalledMods.Count} 个");
+                        foreach (var warn in activeInfo.ConflictWarnings) AppendLog(warn);
                     }
 
                     break;

@@ -11,7 +11,7 @@ public sealed record ScanSummary(int TotalPackages, int CacheHits, int CacheMiss
 
 public sealed partial class PackageScanner
 {
-    private const int CacheSchemaVersion = 1;
+    private const int CacheSchemaVersion = 2;
     private static readonly JsonSerializerOptions CacheJsonOptions = new()
     {
         WriteIndented = false,
@@ -247,7 +247,7 @@ public sealed partial class PackageScanner
         {
             files = Directory.EnumerateFiles(directoryPath, "*", SearchOption.TopDirectoryOnly);
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
         {
             return;
         }
@@ -281,7 +281,7 @@ public sealed partial class PackageScanner
         {
             subDirs = Directory.EnumerateDirectories(directoryPath, "*", SearchOption.TopDirectoryOnly);
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
         {
             return;
         }
@@ -311,25 +311,71 @@ public sealed partial class PackageScanner
             return true;
         }
 
-        if (File.Exists(Path.Combine(dirPath, "metadata.txt")))
-            return true;
-
-        if (Directory.Exists(Path.Combine(dirPath, "Maps")) ||
-            Directory.Exists(Path.Combine(dirPath, "Mods")))
+        try
         {
-            return true;
-        }
-
-        bool hasDirectMaps = Directory.EnumerateFiles(dirPath, "*.SC2Map", SearchOption.TopDirectoryOnly).Any();
-        if (hasDirectMaps)
-        {
-            bool containsArchives = PathSafety.EnumerateFilesSkippingReparsePoints(dirPath)
-                .Any(IsSupportedArchive);
-            if (!containsArchives)
+            if (File.Exists(Path.Combine(dirPath, "metadata.txt")))
                 return true;
+
+            var mapsDir = Path.Combine(dirPath, "Maps");
+            if (Directory.Exists(mapsDir) &&
+                !PathSafety.IsReparsePoint(mapsDir) &&
+                ContainsPayloadAndNoArchives(mapsDir, ".SC2Map"))
+            {
+                return true;
+            }
+
+            var modsDir = Path.Combine(dirPath, "Mods");
+            if (Directory.Exists(modsDir) &&
+                !PathSafety.IsReparsePoint(modsDir) &&
+                ContainsPayloadAndNoArchives(modsDir, ".SC2Mod"))
+            {
+                return true;
+            }
+
+            bool hasDirectMaps = Directory.EnumerateFiles(dirPath, "*.SC2Map", SearchOption.TopDirectoryOnly).Any();
+            if (hasDirectMaps)
+            {
+                bool containsArchives = PathSafety.EnumerateFilesSkippingReparsePoints(dirPath)
+                    .Any(IsSupportedArchive);
+                if (!containsArchives)
+                    return true;
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
+        {
+            return false;
         }
 
         return false;
+    }
+
+    private static bool ContainsPayloadAndNoArchives(string rootDir, string payloadExtension)
+    {
+        bool hasPayload = false;
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+
+        try
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(rootDir, "*", options))
+            {
+                if (IsSupportedArchive(entry))
+                    return false;
+
+                if (entry.EndsWith(payloadExtension, StringComparison.OrdinalIgnoreCase))
+                    hasPayload = true;
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException or IOException)
+        {
+            return false;
+        }
+
+        return hasPayload;
     }
 
     public static CampaignPackage? InspectArchive(string archivePath, CancellationToken ct = default) =>
@@ -364,6 +410,7 @@ public sealed partial class PackageScanner
 
             bool isEncrypted = listing.IsEncrypted || listingPassword != null;
             string? metadataText = null;
+            bool isMetadataEncrypted = false;
             var metadataPath = PayloadPathHelper.FindPackageMetadataPath(entryNames);
             if (metadataPath != null)
             {
@@ -373,22 +420,48 @@ public sealed partial class PackageScanner
                 {
                     metadataText = MetadataParser.DecodeTextSmart(bytes);
                 }
+                else
+                {
+                    isMetadataEncrypted = true;
+                    isEncrypted = true;
+                }
             }
 
-            var pkg = metadataText != null
-                ? BuildCcmPackage(
+            CampaignPackage? pkg;
+            if (metadataText != null)
+            {
+                pkg = BuildCcmPackage(
                     sourcePath: archivePath,
                     isDirectory: false,
                     sizeBytes: fileInfo.Length,
                     lastModified: fileInfo.LastWriteTime,
                     metadataText: metadataText,
-                    entryPaths: entryNames)
-                : BuildStandardPackage(
+                    entryPaths: entryNames);
+            }
+            else if (isMetadataEncrypted)
+            {
+                pkg = BuildCcmPackage(
+                    sourcePath: archivePath,
+                    isDirectory: false,
+                    sizeBytes: fileInfo.Length,
+                    lastModified: fileInfo.LastWriteTime,
+                    metadataText: string.Empty,
+                    entryPaths: entryNames);
+                pkg.IsMetadataEncrypted = true;
+                pkg.Author = "加密 CCM 包";
+                pkg.Description = "该 CCM 压缩包内容已加密，安装解密后将自动补全完整元数据。";
+                if (pkg.Campaign == CampaignType.Unknown)
+                    pkg.Campaign = InferCampaignFromName(pkg.Title);
+            }
+            else
+            {
+                pkg = BuildStandardPackage(
                     sourcePath: archivePath,
                     isDirectory: false,
                     sizeBytes: fileInfo.Length,
                     lastModified: fileInfo.LastWriteTime,
                     entryPaths: entryNames);
+            }
 
             if (pkg != null && isEncrypted)
             {
@@ -404,7 +477,7 @@ public sealed partial class PackageScanner
         }
         catch (ArchivePasswordException)
         {
-            // Header-encrypted archive without a matching filename password: still surface it so the user can enter a password.
+            // Header-encrypted archive without a matching filename password: mark as EncryptedPending so deployment decrypts & re-classifies first.
             var fileInfo = new FileInfo(archivePath);
             var title = CleanTitleFromPath(archivePath);
             return new CampaignPackage
@@ -413,16 +486,16 @@ public sealed partial class PackageScanner
                 Title = title,
                 Author = "加密压缩包",
                 Version = "-",
-                Description = "该压缩包已启用文件名加密，安装时需输入解压密码。",
+                Description = "该压缩包已启用文件名加密，安装时将先解密再自动识别真实战役/Mod类型。",
                 Format = PackageFormat.Standard,
-                Kind = PackageKind.Campaign,
+                Kind = PackageKind.EncryptedPending,
                 SourcePath = archivePath,
                 IsDirectory = false,
                 IsEncrypted = true,
-                SuggestedPassword = SevenZipClient.GuessPasswordFromFileName(archivePath),
+                SuggestedPassword = sevenZip.GuessPassword(archivePath),
                 SizeBytes = fileInfo.Exists ? fileInfo.Length : 0,
                 LastModified = fileInfo.Exists ? fileInfo.LastWriteTime : DateTime.Now,
-                Campaign = InferCampaignFromName(title)
+                Campaign = CampaignType.Unknown
             };
         }
         catch
@@ -739,18 +812,41 @@ public sealed partial class PackageScanner
         var modNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in entryPaths)
         {
-            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            foreach (var seg in segments)
+            var normalized = PayloadPathHelper.Normalize(path);
+            if (TryExtractModsSubpath(normalized, out var modRel))
             {
-                if (seg.EndsWith(".SC2Mod", StringComparison.OrdinalIgnoreCase))
+                if (PayloadPathHelper.TryExtractPayloadSegment(modRel, ".SC2Mod", out var modRoot, out _, out _))
                 {
-                    modNames.Add(seg);
-                    break;
+                    modNames.Add(modRoot.Replace('/', Path.DirectorySeparatorChar));
                 }
+            }
+            else if (PayloadPathHelper.TryExtractPayloadSegment(normalized, ".SC2Mod", out _, out var modPayloadRel, out _) &&
+                     PayloadPathHelper.TryExtractPayloadSegment(modPayloadRel, ".SC2Mod", out var rootOnly, out _, out _))
+            {
+                modNames.Add(rootOnly.Replace('/', Path.DirectorySeparatorChar));
             }
         }
 
         pkg.ModDependencies.AddRange(modNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static bool TryExtractModsSubpath(string normalized, out string remainder)
+    {
+        if (normalized.StartsWith("Mods/", StringComparison.OrdinalIgnoreCase))
+        {
+            remainder = normalized["Mods/".Length..];
+            return !string.IsNullOrEmpty(remainder);
+        }
+
+        var idx = normalized.IndexOf("/Mods/", StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            remainder = normalized[(idx + "/Mods/".Length)..];
+            return !string.IsNullOrEmpty(remainder);
+        }
+
+        remainder = string.Empty;
+        return false;
     }
 
     public static CampaignType InferCampaignFromPaths(IEnumerable<string> entryPaths) =>
@@ -945,7 +1041,7 @@ public sealed partial class PackageScanner
         public List<string> SwitcherMapCandidates { get; set; } = [];
         public List<string> ModDependencies { get; set; } = [];
         public bool IsEncrypted { get; set; }
-        public string? SuggestedPassword { get; set; }
+        public bool IsMetadataEncrypted { get; set; }
         public long LastModifiedUtcTicks { get; set; }
 
         public static CachedArchiveRecord FromPackage(CampaignPackage pkg, long lastWriteUtcTicks) => new()
@@ -967,7 +1063,7 @@ public sealed partial class PackageScanner
             SwitcherMapCandidates = [.. pkg.SwitcherMapCandidates],
             ModDependencies = [.. pkg.ModDependencies],
             IsEncrypted = pkg.IsEncrypted,
-            SuggestedPassword = pkg.SuggestedPassword,
+            IsMetadataEncrypted = pkg.IsMetadataEncrypted,
             LastModifiedUtcTicks = pkg.LastModified.ToUniversalTime().Ticks
         };
 
@@ -990,7 +1086,8 @@ public sealed partial class PackageScanner
             SwitcherMapCandidates = [.. SwitcherMapCandidates],
             ModDependencies = [.. ModDependencies],
             IsEncrypted = IsEncrypted,
-            SuggestedPassword = SuggestedPassword,
+            IsMetadataEncrypted = IsMetadataEncrypted,
+            SuggestedPassword = IsEncrypted ? SevenZipClient.GuessPasswordFromFileName(SourcePath) : null,
             SizeBytes = SizeBytes,
             LastModified = new DateTime(LastModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime()
         };
