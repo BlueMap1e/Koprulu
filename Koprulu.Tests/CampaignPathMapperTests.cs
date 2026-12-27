@@ -261,6 +261,80 @@ public sealed class CampaignPathMapperTests : IDisposable
     }
 
     [Fact]
+    public async Task Installer_PartialCcmPatchPreserveExistingMaps_DoesNotOverwriteMetadataAndPreservesBaseIdentity()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibPartialCcm");
+        Directory.CreateDirectory(libDir);
+
+        CreateZipIn(libDir, "BaseCcmWoL.zip", new Dictionary<string, string>
+        {
+            ["metadata.txt"] = "title=BaseCcmCamp\nauthor=BaseAuthor\nversion=1.0\ncampaign=WoL\n",
+            ["thanson01.SC2Map"] = "base-1",
+            ["traynor01.SC2Map"] = "base-2",
+            ["Mods/BaseMod.SC2Mod"] = "base-mod"
+        });
+
+        CreateZipIn(libDir, "PatchCcmWoL.zip", new Dictionary<string, string>
+        {
+            ["metadata.txt"] = "title=PatchCcm\nauthor=PatchAuthor\nversion=0.1\ncampaign=WoL\n",
+            ["thanson01.SC2Map"] = "patched-1",
+            ["Mods/PatchMod.SC2Mod"] = "patch-mod"
+        });
+
+        var scanner = new PackageScanner(sevenZipService: _sevenZip);
+        var pkgs = await scanner.ScanAsync([libDir]);
+        var basePkg = pkgs.Single(p => p.Title == "BaseCcmCamp");
+        var patchPkg = pkgs.Single(p => p.Title == "PatchCcm");
+
+        Assert.True(patchPkg.IsPartialCampaignWarning);
+
+        var sc2Dir = CreateMockSc2Root("StarCraft II_PartialCcm");
+        var installer = new CampaignInstaller(_sevenZip);
+        var state = new Dictionary<CampaignType, ActiveCampaignInfo>();
+        state[CampaignType.WoL] = await installer.InstallAsync(basePkg, sc2Dir, state);
+        state[CampaignType.WoL] = await installer.InstallAsync(patchPkg, sc2Dir, state, preserveExistingMaps: true);
+
+        var slotMetadata = await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\metadata.txt"));
+        Assert.Contains("title=BaseCcmCamp", slotMetadata);
+        Assert.DoesNotContain("title=PatchCcm", slotMetadata);
+        Assert.Equal("patched-1", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Equal("base-2", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\traynor01.SC2Map")));
+
+        var detected = CampaignInstaller.DetectActiveCampaigns(sc2Dir, state);
+        var wol = detected[CampaignType.WoL];
+        Assert.Equal("BaseCcmCamp", wol.Title);
+        Assert.Equal("BaseAuthor", wol.Author);
+        Assert.Equal("1.0", wol.Version);
+        Assert.Contains("PatchCcm", wol.AppliedPatches);
+        Assert.Contains("BaseMod.SC2Mod", wol.InstalledMods);
+        Assert.Contains("PatchMod.SC2Mod", wol.InstalledMods);
+    }
+
+    [Fact]
+    public async Task Installer_UnpackedSc2MapWithInternalModsSubfolder_MapsInsideMapDirectoryInsteadOfBeingDropped()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibMapInternalMods");
+        var pkgDir = Path.Combine(libDir, "UnpackedMapModsPack");
+        var mapDir = Path.Combine(pkgDir, "Maps", "campaign", "thanson01.SC2Map");
+        Directory.CreateDirectory(Path.Combine(mapDir, "Mods"));
+        await File.WriteAllTextAsync(Path.Combine(mapDir, "MapInfo"), "map-info");
+        await File.WriteAllTextAsync(Path.Combine(mapDir, "Mods", "LocalMapData.xml"), "internal-mod-xml");
+
+        var scanner = new PackageScanner(sevenZipService: _sevenZip);
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.Equal(CampaignType.WoL, pkg.Campaign);
+
+        var sc2Dir = CreateMockSc2Root("StarCraft II_MapInternalMods");
+        var installer = new CampaignInstaller(_sevenZip);
+        await installer.InstallAsync(pkg, sc2Dir);
+
+        var deployedInternalMod = Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map\Mods\LocalMapData.xml");
+        Assert.True(File.Exists(deployedInternalMod));
+        Assert.Equal("internal-mod-xml", await File.ReadAllTextAsync(deployedInternalMod));
+        Assert.False(File.Exists(Path.Combine(sc2Dir, @"Mods\LocalMapData.xml")));
+    }
+
+    [Fact]
     public async Task ScannerAndInstaller_ExtraModPatchLifecycle()
     {
         var libDir = Path.Combine(_tempRoot, "LibMods");

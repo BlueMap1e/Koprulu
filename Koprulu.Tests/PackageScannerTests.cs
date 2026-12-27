@@ -457,6 +457,26 @@ public sealed class PackageScannerTests : IDisposable
         Assert.Equal(CampaignType.NCO, CampaignClassifier.InferCampaignFromName("诺娃隐秘行动改版"));
     }
 
+    [Fact]
+    public async Task PackageScanner_RecognizesUnpackedPackageDirectoryContainingOnlyTopLevelSc2MapFolder()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibTopLevelDirMap");
+        var pkgDir = Path.Combine(libDir, "LooseDirMapPack");
+        var mapDir = Path.Combine(pkgDir, "PreviewShowcase.SC2Map");
+        Directory.CreateDirectory(mapDir);
+        await File.WriteAllTextAsync(Path.Combine(mapDir, "MapInfo"), "unpacked-map-info");
+
+        Assert.True(PackageScanner.IsUnpackedPackageDirectory(pkgDir));
+
+        var scanner = new PackageScanner(sevenZipService: _sevenZip);
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.True(pkg.IsDirectory);
+        Assert.Equal(pkgDir, pkg.SourcePath);
+        Assert.Equal("LooseDirMapPack", pkg.Title);
+        Assert.Equal(PackageKind.LauncherCampaign, pkg.Kind);
+        Assert.Equal("CustomCampaigns/LooseDirMapPack/PreviewShowcase.SC2Map", pkg.LauncherMapRelativePath);
+    }
+
     private string CreateMockSc2Root(string name)
     {
         var sc2Dir = Path.Combine(_tempRoot, name);

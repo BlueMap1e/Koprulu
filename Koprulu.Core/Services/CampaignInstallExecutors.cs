@@ -37,16 +37,20 @@ internal static class CampaignInstallExecutors
                 progress?.Report(new InstallProgress { Percentage = 66, Message = $"正在准备向 {effectivePackage.Campaign.ToDisplayName()} 增量覆盖..." });
             }
 
-            var deployResult = CampaignDeploymentHelper.DeployFromSourceDirectory(
-                sourceDir, effectivePackage, sc2RootPath, progress, ct, modsOnly: false,
-                startPct: moveFromStaging ? 68 : 20, moveFromStaging: moveFromStaging, tx: tx);
-
-            var installedMods = deployResult.InstalledMods;
             ActiveCampaignInfo? previousInfo = null;
             bool hasPreviousCustom = preserveExistingMaps
                                      && currentActiveState != null
                                      && currentActiveState.TryGetValue(effectivePackage.Campaign, out previousInfo)
                                      && previousInfo.IsCustom;
+            bool preserveExistingMetadata = preserveExistingMaps
+                                            && (hasPreviousCustom || File.Exists(Path.Combine(sc2RootPath, effectivePackage.Campaign.GetCampaignRelativeFolder(), "metadata.txt")));
+
+            var deployResult = CampaignDeploymentHelper.DeployFromSourceDirectory(
+                sourceDir, effectivePackage, sc2RootPath, progress, ct, modsOnly: false,
+                startPct: moveFromStaging ? 68 : 20, moveFromStaging: moveFromStaging, tx: tx,
+                preserveExistingMaps: preserveExistingMetadata);
+
+            var installedMods = deployResult.InstalledMods;
 
             if (!preserveExistingMaps)
             {

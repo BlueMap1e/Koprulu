@@ -178,6 +178,34 @@ public sealed class DiskStateReconcilerTests : IDisposable
         Assert.Equal(["KeepMod.SC2Mod"], keptLauncher.InstalledMods);
     }
 
+    [Fact]
+    public void ReconcileStateWithDisk_ClearsStaleAvailableMaps_WhenAllAvailableMapsDeletedWhileInstalledMapsRemain()
+    {
+        var sc2Root = CreateMockSc2Root("ReconcileStaleAvailable");
+        Directory.CreateDirectory(Path.Combine(sc2Root, @"Maps\Custom\CampA"));
+        File.WriteAllText(Path.Combine(sc2Root, @"Maps\Custom\CampA\kept01.SC2Map"), "kept");
+
+        var launchers = new List<ActiveLauncherCampaignInfo>
+        {
+            new()
+            {
+                Id = "stale-available-launcher",
+                Title = "StaleAvailable",
+                LauncherMapRelativePath = @"Custom\CampA\deleted01.SC2Map",
+                AvailableMaps = [@"Custom\CampA\deleted01.SC2Map", @"Custom\CampA\deleted02.SC2Map"],
+                InstalledMaps = [@"Custom\CampA\kept01.SC2Map"]
+            }
+        };
+
+        bool changed = CampaignInstaller.ReconcileStateWithDisk(sc2Root, [], launchers);
+
+        Assert.True(changed);
+        var kept = Assert.Single(launchers);
+        Assert.Empty(kept.AvailableMaps);
+        Assert.Equal([@"Custom\CampA\kept01.SC2Map"], kept.InstalledMaps);
+        Assert.Equal(@"Custom\CampA\kept01.SC2Map", kept.LauncherMapRelativePath);
+    }
+
     private string CreateMockSc2Root(string folderName)
     {
         var root = Path.Combine(_tempRoot, folderName);

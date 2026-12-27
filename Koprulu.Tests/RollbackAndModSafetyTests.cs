@@ -232,6 +232,37 @@ public sealed class RollbackAndModSafetyTests : IDisposable
         Assert.Equal("mod-b", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Mods\CM\OtherMod.SC2Mod")));
     }
 
+    [Fact]
+    public async Task InstallExtraModAsync_EmptySc2ModDirectory_ThrowsWithoutWipingExistingModOrRecordingZeroEntryManifest()
+    {
+        var sc2Root = CreateMockSc2Root("MockSc2EmptyMod");
+        var existingModPath = Path.Combine(sc2Root, @"Mods\TargetPatch.SC2Mod");
+        await File.WriteAllTextAsync(existingModPath, "existing-installed-mod");
+
+        var configDir = Path.Combine(_tempRoot, "EmptyModConfig");
+        var settingsService = new SettingsService(configDir);
+        var manifestStore = settingsService.ManifestStore;
+        var installer = new CampaignInstaller(new SevenZipClient(Path.Combine(_tempRoot, "ToolsEmptyMod")), manifestStore);
+
+        var emptyModDir = Path.Combine(_tempRoot, "LibEmptyMod", "TargetPatch.SC2Mod");
+        Directory.CreateDirectory(emptyModDir);
+
+        var emptyPkg = new CampaignPackage
+        {
+            Id = emptyModDir,
+            Title = "TargetPatch",
+            Kind = PackageKind.ModPatch,
+            SourcePath = emptyModDir,
+            IsDirectory = true
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => installer.InstallExtraModAsync(emptyPkg, sc2Root));
+
+        Assert.True(File.Exists(existingModPath));
+        Assert.Equal("existing-installed-mod", await File.ReadAllTextAsync(existingModPath));
+        Assert.Null(manifestStore.GetOwner(InstalledManifestOwnerIds.ForExtraMod(emptyPkg.Id)));
+    }
+
     private string CreateMockSc2Root(string folderName)
     {
         var root = Path.Combine(_tempRoot, folderName);

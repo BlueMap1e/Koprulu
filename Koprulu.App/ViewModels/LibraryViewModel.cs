@@ -371,22 +371,19 @@ internal sealed partial class LibraryViewModel : ObservableObject
         bool preserveExistingMaps = false;
         if (target.Kind == PackageKind.Campaign && target.IsPartialCampaignWarning)
         {
-            var choice = _dialogs.AskYesNoCancel(
-                $"检测到「{target.Title}」仅包含 {target.MapCount} 张地图，可能是局部补丁或未完结战役。\n\n" +
-                "• 保留并覆盖：保留当前已安装的其他关卡，仅覆盖本包内的地图（推荐用于更新补丁）\n" +
-                "• 清空重装：按常规流程先清空原有战役目录再安装\n" +
-                "• 取消：取消本次安装",
-                "局部地图补丁提示",
-                AppDialogIcon.Warning,
-                yesText: "保留并覆盖",
-                noText: "清空重装",
-                cancelText: "取消");
-
-            if (choice == MessageBoxResult.Cancel)
+            var decision = PromptPartialPatchDecision(target);
+            if (decision is null)
                 return;
 
-            preserveExistingMaps = choice == MessageBoxResult.Yes;
+            preserveExistingMaps = decision.Value;
         }
+
+        CampaignType? pendingFallbackCampaign =
+            target.IsEncryptedPending &&
+            SelectedPackage == target &&
+            (CampaignType)EditCampaignIndex != CampaignType.Unknown
+                ? (CampaignType)EditCampaignIndex
+                : null;
 
         string? archivePassword = target.SuggestedPassword;
         if (target.IsEncrypted && string.IsNullOrEmpty(archivePassword))
@@ -411,6 +408,8 @@ internal sealed partial class LibraryViewModel : ObservableObject
                         var pendingResult = await _state.Installer.InstallEncryptedPendingAsync(
                             target, _state.Sc2Path, _state.ActiveState, progress, _state.ShutdownToken,
                             protectedMods: _state.GetProtectedModNames(), archivePassword: archivePassword,
+                            campaignResolver: pendingFallbackCampaign.HasValue ? _ => pendingFallbackCampaign.Value : null,
+                            partialPatchDecider: PromptPartialPatchDecisionAsync,
                             allowWhenGameRunning: allowWhenGameRunning);
 
                         if (pendingResult.ExtraMod is { } resolvedExtra)
@@ -492,6 +491,11 @@ internal sealed partial class LibraryViewModel : ObservableObject
                 }
             }
         }
+        catch (OperationCanceledException)
+        {
+            _state.SetStatus($"已取消安装: {target.Title}");
+            _state.EmitLog($"已取消安装: {target.Title}");
+        }
         catch (Exception ex)
         {
             _state.SetStatus($"安装失败: {ex.Message}");
@@ -502,6 +506,35 @@ internal sealed partial class LibraryViewModel : ObservableObject
         {
             _state.SetBusy(false);
         }
+    }
+
+    private bool? PromptPartialPatchDecision(CampaignPackage package)
+    {
+        var choice = _dialogs.AskYesNoCancel(
+            $"检测到「{package.Title}」仅包含 {package.MapCount} 张地图，可能是局部补丁或未完结战役。\n\n" +
+            "• 保留并覆盖：保留当前已安装的其他关卡，仅覆盖本包内的地图（推荐用于更新补丁）\n" +
+            "• 清空重装：按常规流程先清空原有战役目录再安装\n" +
+            "• 取消：取消本次安装",
+            "局部地图补丁提示",
+            AppDialogIcon.Warning,
+            yesText: "保留并覆盖",
+            noText: "清空重装",
+            cancelText: "取消");
+
+        return choice switch
+        {
+            MessageBoxResult.Yes => true,
+            MessageBoxResult.No => false,
+            _ => null
+        };
+    }
+
+    private Task<bool?> PromptPartialPatchDecisionAsync(CampaignPackage package)
+    {
+        if (Application.Current?.Dispatcher is { } dispatcher && !dispatcher.CheckAccess())
+            return dispatcher.InvokeAsync(() => PromptPartialPatchDecision(package)).Task;
+
+        return Task.FromResult(PromptPartialPatchDecision(package));
     }
 
     [RelayCommand]

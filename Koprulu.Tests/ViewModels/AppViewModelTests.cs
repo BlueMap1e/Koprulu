@@ -419,6 +419,69 @@ public sealed class AppViewModelTests : IDisposable
         Assert.True(File.Exists(Path.Combine(sc2Root, @"Mods\VmPatch.SC2Mod")));
     }
 
+    [Fact]
+    public async Task Library_InstallEncryptedPendingPartialPatch_PromptsPartialPatchDeciderAndHandlesPreserveOrCancel()
+    {
+        var fakeDialogs = new FakeDialogService
+        {
+            NextPassword = "vm-patch-secret",
+            NextYesNoCancel = System.Windows.MessageBoxResult.Yes
+        };
+        var (vm, sc2Root, libDir, _) = CreateIsolatedMainViewModel("VmEncPartial", dialogs: fakeDialogs);
+
+        var baseEntries = new Dictionary<string, string>
+        {
+            ["Maps/campaign/thanson01.SC2Map"] = "base-1",
+            ["Maps/campaign/traynor01.SC2Map"] = "base-2"
+        };
+        for (int i = 3; i <= 10; i++)
+            baseEntries[$"Maps/campaign/m{i:00}.SC2Map"] = $"base-{i}";
+        CreateZipIn(libDir, "BaseWol.zip", baseEntries);
+
+        var patchSrc = Path.Combine(_tempRoot, "EncPartialSrc");
+        Directory.CreateDirectory(Path.Combine(patchSrc, "Maps", "campaign"));
+        await File.WriteAllTextAsync(Path.Combine(patchSrc, @"Maps\campaign\thanson01.SC2Map"), "enc-patched-1");
+
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "VmEncPartialTools"));
+        var exe = sevenZip.EnsureToolExtracted();
+        var archivePath = Path.Combine(libDir, "HiddenPartialPatch.7z");
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = patchSrc,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in new[] { "a", "-y", "-pvm-patch-secret", "-mhe=on", archivePath, "*" })
+            psi.ArgumentList.Add(arg);
+        using (var proc = System.Diagnostics.Process.Start(psi)!)
+        {
+            await proc.WaitForExitAsync();
+            Assert.Equal(0, proc.ExitCode);
+        }
+
+        await vm.Library.ScanLibraryAsync();
+        var basePkg = vm.Library.FilteredPackages.Single(p => p.Title == "BaseWol");
+        var encPkg = vm.Library.FilteredPackages.Single(p => p.Kind == PackageKind.EncryptedPending);
+
+        await vm.Library.InstallPackageCommand.ExecuteAsync(basePkg);
+        await vm.Library.InstallPackageCommand.ExecuteAsync(encPkg);
+
+        Assert.Single(fakeDialogs.YesNoCancels);
+        Assert.Empty(fakeDialogs.Errors);
+        Assert.Equal("enc-patched-1", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Equal("base-2", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\traynor01.SC2Map")));
+
+        // Cancel on the partial patch prompt does not show an error dialog or overwrite maps
+        fakeDialogs.NextYesNoCancel = System.Windows.MessageBoxResult.Cancel;
+        await File.WriteAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\thanson01.SC2Map"), "before-cancel");
+        await vm.Library.InstallPackageCommand.ExecuteAsync(encPkg);
+
+        Assert.Equal(2, fakeDialogs.YesNoCancels.Count);
+        Assert.Empty(fakeDialogs.Errors);
+        Assert.Equal("before-cancel", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\thanson01.SC2Map")));
+    }
+
     private (MainViewModel Vm, string Sc2Root, string LibDir, SettingsService Settings) CreateIsolatedMainViewModel(
         string name,
         IShellLauncher? shellLauncher = null,
@@ -476,6 +539,7 @@ public sealed class AppViewModelTests : IDisposable
         public List<string> Warnings { get; } = [];
         public List<string> Errors { get; } = [];
         public List<(string Message, string Title, AppDialogIcon Icon, string YesText, string NoText)> Confirmations { get; } = [];
+        public List<(string Message, string Title)> YesNoCancels { get; } = [];
         public bool NextConfirm { get; set; } = true;
         public System.Windows.MessageBoxResult NextYesNoCancel { get; set; } = System.Windows.MessageBoxResult.Yes;
         public string? NextPassword { get; set; }
@@ -489,7 +553,11 @@ public sealed class AppViewModelTests : IDisposable
             Confirmations.Add((message, title, icon, yesText, noText));
             return NextConfirm;
         }
-        public System.Windows.MessageBoxResult AskYesNoCancel(string message, string title = "选择", AppDialogIcon icon = AppDialogIcon.Question, string yesText = "是", string noText = "否", string cancelText = "取消") => NextYesNoCancel;
+        public System.Windows.MessageBoxResult AskYesNoCancel(string message, string title = "选择", AppDialogIcon icon = AppDialogIcon.Question, string yesText = "是", string noText = "否", string cancelText = "取消")
+        {
+            YesNoCancels.Add((message, title));
+            return NextYesNoCancel;
+        }
         public string? PromptPassword(string packageTitle, bool isRetry = false) => NextPassword;
         public string? BrowseFolder(string title) => NextFolder;
     }

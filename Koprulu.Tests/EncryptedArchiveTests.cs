@@ -262,6 +262,95 @@ public sealed class EncryptedArchiveTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => guardedInstaller.InstallAsync(pkg, sc2Root));
     }
 
+    [Fact]
+    public async Task InstallEncryptedPendingAsync_PreservesOriginalArchiveTitleForLooseMap_AndHonorsPartialPatchDecider()
+    {
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "ToolsEncLooseAndPatch"));
+        var scanner = new PackageScanner(sevenZipService: sevenZip);
+        var installer = new CampaignInstaller(sevenZip);
+
+        // 1. Loose .SC2Map inside header-encrypted archive preserves archive title (not .koprulu_stage_*)
+        var looseLib = Path.Combine(_tempRoot, "LibEncLoose");
+        var looseSrc = Path.Combine(_tempRoot, "SrcEncLoose");
+        Directory.CreateDirectory(looseLib);
+        Directory.CreateDirectory(looseSrc);
+        await File.WriteAllTextAsync(Path.Combine(looseSrc, "Preview.SC2Map"), "loose-preview");
+
+        var looseArchive = Path.Combine(looseLib, "MySecretLooseMap.7z");
+        CreateArchiveWith7z(sevenZip, looseSrc, looseArchive, "LoosePass1", headerEncrypted: true);
+
+        var loosePending = Assert.Single(await scanner.ScanAsync([looseLib]));
+        Assert.Equal(PackageKind.EncryptedPending, loosePending.Kind);
+
+        var sc2Root = CreateMockSc2Root("MockSc2EncLooseAndPatch");
+        var looseResult = await installer.InstallEncryptedPendingAsync(loosePending, sc2Root, archivePassword: "LoosePass1");
+
+        Assert.Equal("MySecretLooseMap", looseResult.ResolvedPackage.Title);
+        Assert.DoesNotContain(".koprulu_stage_", looseResult.ResolvedPackage.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(looseResult.LauncherCampaign);
+        Assert.Equal("MySecretLooseMap", looseResult.LauncherCampaign.Title);
+        Assert.Equal(@"CustomCampaigns\MySecretLooseMap\Preview.SC2Map", looseResult.LauncherCampaign.LauncherMapRelativePath);
+        Assert.True(File.Exists(Path.Combine(sc2Root, @"Maps\CustomCampaigns\MySecretLooseMap\Preview.SC2Map")));
+
+        // 2. Header-encrypted partial campaign honors partialPatchDecider (preserve and cancel)
+        var baseSrc = Path.Combine(_tempRoot, "SrcBaseWolEnc");
+        Directory.CreateDirectory(Path.Combine(baseSrc, "Maps", "campaign"));
+        await File.WriteAllTextAsync(Path.Combine(baseSrc, "Maps", "campaign", "thanson01.SC2Map"), "base-1");
+        await File.WriteAllTextAsync(Path.Combine(baseSrc, "Maps", "campaign", "traynor01.SC2Map"), "base-2");
+        var basePkg = new CampaignPackage
+        {
+            Id = baseSrc,
+            Title = "BaseWol",
+            Campaign = CampaignType.WoL,
+            Format = PackageFormat.Standard,
+            Kind = PackageKind.Campaign,
+            SourcePath = baseSrc,
+            IsDirectory = true,
+            MapCount = 2
+        };
+        var state = new Dictionary<CampaignType, ActiveCampaignInfo>
+        {
+            [CampaignType.WoL] = await installer.InstallAsync(basePkg, sc2Root)
+        };
+
+        var patchLib = Path.Combine(_tempRoot, "LibEncPartial");
+        var patchSrc = Path.Combine(_tempRoot, "SrcEncPartial");
+        Directory.CreateDirectory(patchLib);
+        Directory.CreateDirectory(Path.Combine(patchSrc, "Maps", "campaign"));
+        await File.WriteAllTextAsync(Path.Combine(patchSrc, "Maps", "campaign", "thanson01.SC2Map"), "patched-1");
+
+        var patchArchive = Path.Combine(patchLib, "EncryptedPatch.7z");
+        CreateArchiveWith7z(sevenZip, patchSrc, patchArchive, "PatchPass1", headerEncrypted: true);
+        var patchPending = Assert.Single(await scanner.ScanAsync([patchLib]));
+
+        CampaignPackage? seenByDecider = null;
+        var patchResult = await installer.InstallEncryptedPendingAsync(
+            patchPending,
+            sc2Root,
+            state,
+            archivePassword: "PatchPass1",
+            partialPatchDecider: resolved =>
+            {
+                seenByDecider = resolved;
+                return Task.FromResult<bool?>(true);
+            });
+
+        Assert.NotNull(seenByDecider);
+        Assert.True(seenByDecider.IsPartialCampaignWarning);
+        Assert.NotNull(patchResult.ActiveCampaign);
+        Assert.Equal("patched-1", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Equal("base-2", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\traynor01.SC2Map")));
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            installer.InstallEncryptedPendingAsync(
+                patchPending,
+                sc2Root,
+                state,
+                archivePassword: "PatchPass1",
+                partialPatchDecider: _ => Task.FromResult<bool?>(null)));
+        Assert.Equal("patched-1", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\thanson01.SC2Map")));
+    }
+
     private string CreateMockSc2Root(string folderName)
     {
         var root = Path.Combine(_tempRoot, folderName);
