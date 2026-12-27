@@ -213,7 +213,7 @@
                                            Padding="10,5"
                                            FontSize="12"
                                            Icon="{ui:SymbolIcon DesktopKeyboard24}"
-                                           ToolTip="查看 Switcher 离线模式快捷键目录与多键快捷释法设置指引"
+                                           ToolTip="查看 Switcher 离线模式快捷键目录与多键快捷施法设置指引"
                                            Command="{Binding OpenOfflineHotkeysGuideCommand}" />
                                 <TextBlock Text="已安装的独立地图战役（SC2Switcher 直启 · 支持多套并存）"
                                            FontSize="15"

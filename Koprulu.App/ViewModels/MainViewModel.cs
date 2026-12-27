@@ -937,14 +937,14 @@ public sealed partial class MainViewModel : ObservableObject
         string message = info.DefaultHotkeyFileExists
             ? $"Switcher 战役以离线模式运行，快捷键独立保存在文档根目录（不会影响战网账号方案）：\n" +
               $"• 配置文件：{info.DefaultHotkeyFilePath}\n\n" +
-              "设置多键「快捷释法」步骤：\n" +
+              "设置多键「快捷施法」步骤：\n" +
               "1. 用记事本打开 0_Default.SC2Hotkeys\n" +
               "2. 在 [Hotkeys] 下修改 TargetChoose= 行，用英文逗号添加按键，例如：\n" +
               "   TargetChoose=LeftMouseButton,Q,W,E,R,T,A,S,D,F\n" +
               "3. 保存后重启游戏或重开对局生效；改好后切勿再到游戏内界面重绑「选择技能或 AI 目标」，否则多键配置会被覆盖回单键。"
             : $"Switcher 战役以离线模式运行，快捷键独立保存在文档根目录（不会影响战网账号方案）：\n" +
               $"• 目标目录：{info.HotkeysDirectory}\n\n" +
-              "当前尚未检测到 0_Default.SC2Hotkeys，可按以下步骤配置多键「快捷释法」：\n" +
+              "当前尚未检测到 0_Default.SC2Hotkeys，可按以下步骤配置多键「快捷施法」：\n" +
               "1. 先启动一次 Switcher 战役，在游戏内「选项 → 快捷键」随意修改并保存一次以生成该文件；\n" +
               "2. 用记事本打开 0_Default.SC2Hotkeys，在 [Hotkeys] 下修改 TargetChoose= 行，例如：\n" +
               "   TargetChoose=LeftMouseButton,Q,W,E,R,T,A,S,D,F\n" +
@@ -952,7 +952,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         bool openTarget = AppDialog.ConfirmYesNo(
             message,
-            "Switcher 离线快捷键 / 快捷释法",
+            "Switcher 离线快捷键 / 快捷施法",
             AppDialogIcon.Info,
             yesText: info.DefaultHotkeyFileExists ? "定位文件" : "打开目录",
             noText: "关闭");
