@@ -42,8 +42,9 @@ public sealed class RollbackAndModSafetyTests : IDisposable
             ["Mods/BaseMod.SC2Mod"] = "original-wol-mod"
         });
 
-        var installer = new CampaignInstaller();
-        var scanner = new PackageScanner();
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "ToolsArchiveFail"));
+        var installer = new CampaignInstaller(sevenZip);
+        var scanner = new PackageScanner(sevenZipService: sevenZip);
         var basePkg = Assert.Single(await scanner.ScanAsync([libDir]));
         var state = new Dictionary<CampaignType, ActiveCampaignInfo>
         {
@@ -118,12 +119,13 @@ public sealed class RollbackAndModSafetyTests : IDisposable
         Directory.CreateDirectory(Path.Combine(newDir, "Mods"));
         await File.WriteAllTextAsync(Path.Combine(newDir, @"Mods\NewMod.SC2Mod"), "new-mod");
 
-        var scanner = new PackageScanner();
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "ToolsRollback"));
+        var scanner = new PackageScanner(sevenZipService: sevenZip);
         var pkgs = await scanner.ScanAsync([_tempRoot]);
         var basePkg = pkgs.Single(p => p.Title == "Base");
         var newPkg = pkgs.Single(p => p.Title == "New");
 
-        var installer = new CampaignInstaller();
+        var installer = new CampaignInstaller(sevenZip);
         var state = new Dictionary<CampaignType, ActiveCampaignInfo>
         {
             [CampaignType.WoL] = await installer.InstallAsync(basePkg, sc2Root)
@@ -204,12 +206,13 @@ public sealed class RollbackAndModSafetyTests : IDisposable
             ["Mods/CM/OtherMod.SC2Mod"] = "mod-b"
         });
 
-        var scanner = new PackageScanner();
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "ToolsSharedMod"));
+        var scanner = new PackageScanner(sevenZipService: sevenZip);
         var pkgs = await scanner.ScanAsync([libDir]);
         var campA = pkgs.Single(p => p.Title == "CampA");
         var campB = pkgs.Single(p => p.Title == "CampB");
 
-        var installer = new CampaignInstaller();
+        var installer = new CampaignInstaller(sevenZip);
         var state = new Dictionary<CampaignType, ActiveCampaignInfo>
         {
             [CampaignType.WoL] = await installer.InstallAsync(campA, sc2Root),

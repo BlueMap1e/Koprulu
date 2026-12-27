@@ -4,13 +4,13 @@ using Koprulu.Core.Services;
 
 namespace Koprulu.Tests;
 
-public sealed class EncryptedAndHardeningTests : IDisposable
+public sealed class EncryptedArchiveTests : IDisposable
 {
     private readonly string _tempRoot;
 
-    public EncryptedAndHardeningTests()
+    public EncryptedArchiveTests()
     {
-        _tempRoot = Path.Combine(Path.GetTempPath(), "KopruluEncHardTests_" + Guid.NewGuid().ToString("N")[..8]);
+        _tempRoot = Path.Combine(Path.GetTempPath(), "KopruluEncTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempRoot);
     }
 
@@ -21,10 +21,35 @@ public sealed class EncryptedAndHardeningTests : IDisposable
             if (Directory.Exists(_tempRoot))
                 PathSafety.DeleteDirectoryNoFollow(_tempRoot);
         }
-        catch
-        {
-            // Best-effort cleanup
-        }
+        catch { /* Best-effort cleanup */ }
+    }
+
+    [Fact]
+    public async Task ScannerAndInstaller_DetectEncryptedArchiveAndGuessFilenamePassword()
+    {
+        var libDir = Path.Combine(_tempRoot, "LibEncrypted");
+        var srcDir = Path.Combine(_tempRoot, "SrcEncrypted");
+        Directory.CreateDirectory(libDir);
+        Directory.CreateDirectory(Path.Combine(srcDir, "Maps", "campaign"));
+        await File.WriteAllTextAsync(Path.Combine(srcDir, "Maps", "campaign", "thanson01.SC2Map"), "secret-map");
+
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "ToolsHint"));
+        var zipWithHint = Path.Combine(libDir, "加密测试_解压密码123.zip");
+        CreateArchiveWith7z(sevenZip, srcDir, zipWithHint, "123", headerEncrypted: false);
+
+        var scanner = new PackageScanner(sevenZipService: sevenZip);
+        var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
+        Assert.True(pkg.IsEncrypted);
+        Assert.Equal("123", pkg.SuggestedPassword);
+
+        var sc2Dir = CreateMockSc2Root("MockSc2Hint");
+        var installer = new CampaignInstaller(sevenZip);
+        await Assert.ThrowsAsync<ArchivePasswordException>(() =>
+            installer.InstallAsync(pkg, sc2Dir, null, archivePassword: "wrong"));
+
+        var active = await installer.InstallAsync(pkg, sc2Dir, null, archivePassword: pkg.SuggestedPassword);
+        Assert.Equal("secret-map", await File.ReadAllTextAsync(Path.Combine(sc2Dir, @"Maps\Campaign\thanson01.SC2Map")));
+        Assert.Equal(CampaignType.WoL, active.Campaign);
     }
 
     [Fact]
@@ -45,8 +70,7 @@ public sealed class EncryptedAndHardeningTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(srcDir, "metadata.txt"), "title=Secret\ncampaign=WoL\n");
         await File.WriteAllTextAsync(Path.Combine(srcDir, "thanson01.SC2Map"), "map");
 
-        var toolsDir = Path.Combine(_tempRoot, "Tools");
-        var sevenZip = new SevenZipClient(toolsDir);
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "ToolsCache"));
         var zipPath = Path.Combine(libDir, "Secret_pwd_MySecret42.zip");
         CreateArchiveWith7z(sevenZip, srcDir, zipPath, "MySecret42", headerEncrypted: false);
 
@@ -65,7 +89,6 @@ public sealed class EncryptedAndHardeningTests : IDisposable
             Assert.False(entry.TryGetProperty("suggestedPassword", out _));
         }
 
-        // Reload from cache: memory still computes SuggestedPassword from filename
         var scanner2 = new PackageScanner(cachePath, sevenZip);
         var cachedPkg = Assert.Single(await scanner2.ScanAsync([libDir]));
         Assert.Equal("MySecret42", cachedPkg.SuggestedPassword);
@@ -170,17 +193,17 @@ public sealed class EncryptedAndHardeningTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(pkgDir, "thanson01.SC2Map"), "wol");
         await File.WriteAllTextAsync(Path.Combine(pkgDir, @"Mods\CM\ModA.SC2Mod"), "mod-a");
 
-        var scanner = new PackageScanner();
+        var sevenZip = new SevenZipClient(Path.Combine(_tempRoot, "ToolsNested"));
+        var scanner = new PackageScanner(sevenZipService: sevenZip);
         var pkg = Assert.Single(await scanner.ScanAsync([libDir]));
         Assert.Equal([@"CM\ModA.SC2Mod"], pkg.ModDependencies);
 
-        var installer = new CampaignInstaller();
+        var installer = new CampaignInstaller(sevenZip);
         var state = new Dictionary<CampaignType, ActiveCampaignInfo>
         {
             [CampaignType.WoL] = await installer.InstallAsync(pkg, sc2Root)
         };
 
-        // Add an unreferenced nested folder mod AND an existing conflicting file in .disabled
         var orphanModDir = Path.Combine(sc2Root, @"Mods\LegacySub\OldNested.SC2Mod");
         Directory.CreateDirectory(orphanModDir);
         await File.WriteAllTextAsync(Path.Combine(orphanModDir, "Data.xml"), "old");
@@ -194,7 +217,6 @@ public sealed class EncryptedAndHardeningTests : IDisposable
         Assert.True(Directory.Exists(disabledConflictFile));
         Assert.False(Directory.Exists(Path.Combine(sc2Root, @"Mods\LegacySub")));
 
-        // Restore WoL and verify Mods\CM empty parent directory is pruned
         await installer.RestoreDefaultAsync(CampaignType.WoL, sc2Root, state);
         Assert.False(Directory.Exists(Path.Combine(sc2Root, @"Mods\CM")));
     }
@@ -213,7 +235,6 @@ public sealed class EncryptedAndHardeningTests : IDisposable
         Assert.Contains("custom disk error", CampaignInstaller.ClassifyIoExceptionMessage(otherEx, "写入", "a.SC2Map"));
         Assert.DoesNotContain("星际争霸", CampaignInstaller.ClassifyIoExceptionMessage(otherEx, "写入", "a.SC2Map"));
 
-        // Orphan staging cleanup
         var sc2Root = CreateMockSc2Root("MockSc2Orphan");
         var staleDir = Path.Combine(sc2Root, ".koprulu_stage_stale123");
         var freshDir = Path.Combine(sc2Root, ".koprulu_stage_fresh123");
@@ -227,8 +248,9 @@ public sealed class EncryptedAndHardeningTests : IDisposable
         Assert.False(Directory.Exists(staleDir));
         Assert.True(Directory.Exists(freshDir));
 
-        // TOCTOU running game check
-        var guardedInstaller = new CampaignInstaller(isGameRunningCheck: () => true);
+        var guardedInstaller = new CampaignInstaller(
+            new SevenZipClient(Path.Combine(_tempRoot, "ToolsGuard")),
+            isGameRunningCheck: () => true);
         var pkg = new CampaignPackage
         {
             Id = "test",
