@@ -25,9 +25,24 @@ internal static class PayloadPathHelper
 
     public static string? FindPackageMetadataPath(IEnumerable<string> normalizedPaths)
     {
+        return FindMarkerFilePath(normalizedPaths, ["metadata.txt"], maxDepth: int.MaxValue);
+    }
+
+    public static string? FindMarkerFilePath(
+        IEnumerable<string> normalizedPaths,
+        IReadOnlyCollection<string> candidateFileNames,
+        int maxDepth = 1)
+    {
         return normalizedPaths
-            .Where(p => Path.GetFileName(p).Equals("metadata.txt", StringComparison.OrdinalIgnoreCase)
-                        && !IsInsidePayloadTree(p))
+            .Where(p =>
+            {
+                var fileName = Path.GetFileName(p);
+                if (!candidateFileNames.Contains(fileName, StringComparer.OrdinalIgnoreCase))
+                    return false;
+                if (IsInsidePayloadTree(p))
+                    return false;
+                return p.Count(c => c == '/') <= maxDepth;
+            })
             .OrderBy(p => p.Count(c => c == '/'))
             .ThenBy(p => p, StringComparer.OrdinalIgnoreCase)
             .FirstOrDefault();

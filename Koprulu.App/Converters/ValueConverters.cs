@@ -127,6 +127,8 @@ public sealed class FormatBadgeBrushConverter : IValueConverter
     private static readonly SolidColorBrush CcmBrush = BrushHelper.CreateFrozen(65, 56, 189, 248);
     private static readonly SolidColorBrush StdBrush = BrushHelper.CreateFrozen(65, 245, 158, 11);
     private static readonly SolidColorBrush LauncherBrush = BrushHelper.CreateFrozen(65, 16, 185, 129);
+    private static readonly SolidColorBrush ExternalBrush = BrushHelper.CreateFrozen(65, 244, 63, 94);
+    private static readonly SolidColorBrush ProprietaryPatchBrush = BrushHelper.CreateFrozen(65, 168, 85, 247);
     private static readonly SolidColorBrush DefaultBrush = BrushHelper.CreateFrozen(45, 148, 163, 184);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
@@ -137,6 +139,8 @@ public sealed class FormatBadgeBrushConverter : IValueConverter
             "CCM" => CcmBrush,
             "非CCM" => StdBrush,
             "Switcher" => LauncherBrush,
+            "外置启动器" => ExternalBrush,
+            "专用补丁" => ProprietaryPatchBrush,
             _ => DefaultBrush
         };
     }

@@ -29,6 +29,8 @@ internal sealed partial class LibraryViewModel : ObservableObject
     [ObservableProperty] private bool _isSelectedModInstalled;
     [ObservableProperty] private bool _isSelectedLauncherCampaign;
     [ObservableProperty] private bool _isSelectedLauncherInstalled;
+    [ObservableProperty] private bool _isSelectedExternalManaged;
+    [ObservableProperty] private string _selectedExternalManagedMessage = string.Empty;
     [ObservableProperty] private bool _hasMultipleSelectedLauncherMaps;
 
     [ObservableProperty]
@@ -292,6 +294,7 @@ internal sealed partial class LibraryViewModel : ObservableObject
             if (FormatFilterIndex == 2 && (p.Kind != PackageKind.Campaign || p.Format != PackageFormat.Standard)) return false;
             if (FormatFilterIndex == 3 && !p.IsModPatch) return false;
             if (FormatFilterIndex == 4 && !p.IsLauncherCampaign) return false;
+            if (FormatFilterIndex == 5 && !p.IsExternalManaged) return false;
 
             return true;
         }).ToList();
@@ -315,6 +318,10 @@ internal sealed partial class LibraryViewModel : ObservableObject
         IsSelectedLauncherCampaign = SelectedPackage?.Kind == PackageKind.LauncherCampaign;
         IsSelectedLauncherInstalled = SelectedPackage is { Kind: PackageKind.LauncherCampaign } lp &&
                                       _state.Settings.InstalledLauncherCampaigns.Any(c => c.Id.Equals(lp.Id, StringComparison.OrdinalIgnoreCase));
+        IsSelectedExternalManaged = SelectedPackage?.IsExternalManaged == true;
+        SelectedExternalManagedMessage = SelectedPackage is { IsExternalManaged: true } extPkg
+            ? (extPkg.ExternalManagementNotice ?? "该包使用外置启动器或专用补丁协议，Koprulu 不接管部署。")
+            : string.Empty;
         IsSelectedCampaignUnknown = SelectedPackage is { Kind: PackageKind.Campaign, Campaign: CampaignType.Unknown };
 
         IsSelectedEncrypted = SelectedPackage?.IsEncrypted == true;
@@ -335,6 +342,16 @@ internal sealed partial class LibraryViewModel : ObservableObject
     {
         var target = pkg ?? SelectedPackage;
         if (target == null || _state.IsBusy) return;
+
+        if (target.IsExternalManaged)
+        {
+            var notice = target.ExternalManagementNotice
+                ?? $"「{target.Title}」使用外置启动器或专用补丁协议，Koprulu 不予部署。";
+            _state.SetStatus($"已拦截非通用协议包: {target.Title}");
+            _state.EmitLog($"已拦截部署 [{target.FormatBadge}] {target.Title}：{notice}");
+            _dialogs.ShowInfo(notice, $"暂不直接部署（{target.FormatBadge}）");
+            return;
+        }
 
         if (!_state.IsSc2PathValid)
         {

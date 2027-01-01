@@ -73,19 +73,35 @@
                 </StackPanel>
             </Border>
 
-            <!-- Mods Cleanup -->
+            <!-- Mods & Maps Cleanup -->
             <Border Padding="12" Margin="0,0,0,8" Style="{StaticResource KopruluCompactCardStyle}">
-                <DockPanel>
-                    <StackPanel>
-                        <TextBlock Text="整理 Mods 目录（兼容清理旧版 CCM 残留）" FontWeight="SemiBold" Margin="0,0,0,2" />
-                        <TextBlock Text="将未在当前激活战役中使用的 .SC2Mod 移至 Mods\.disabled（可随时手动恢复）" FontSize="12" Opacity="0.7" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                        <TextBlock Text="游戏目录清理与维护" FontWeight="SemiBold" Margin="0,0,0,2" />
+                        <TextBlock Text="可停用未使用 .SC2Mod（移至 Mods\.disabled），或清理未受托管的第三方 Maps/Mods 残留（移入回收站）"
+                                   FontSize="12"
+                                   Opacity="0.7"
+                                   TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <ui:Button DockPanel.Dock="Right"
-                               HorizontalAlignment="Right"
+                    <ui:Button Grid.Column="1"
+                               Content="清理第三方残留"
+                               Appearance="Secondary"
+                               VerticalAlignment="Center"
+                               Icon="{ui:SymbolIcon Delete24}"
+                               ToolTip="扫描并清理游戏 Maps/Mods 中未受 Koprulu 托管的第三方目录（如手动解压或外置启动器残留），保留官方战役与已激活内容"
+                               Command="{Binding CleanUnmanagedGameFilesCommand}" />
+                    <ui:Button Grid.Column="3"
                                Content="停用未使用 Mod"
+                               VerticalAlignment="Center"
                                Icon="{ui:SymbolIcon Broom24}"
                                Command="{Binding ArchiveUnusedModsCommand}" />
-                </DockPanel>
+                </Grid>
             </Border>
 
             <!-- Storage Mode & Theme Switch -->

@@ -229,7 +229,7 @@ public sealed partial class SevenZipClient : ISevenZipService
 
     public static string? GuessPasswordFromFileName(string archivePath)
     {
-        var name = Path.GetFileNameWithoutExtension(archivePath);
+        var name = ArchiveVolumeHelper.GetArchiveBaseNameWithoutExtension(archivePath);
         if (string.IsNullOrWhiteSpace(name))
             return null;
 
@@ -356,7 +356,7 @@ public sealed partial class SevenZipClient : ISevenZipService
     private static List<string> BuildBaseArgs(IEnumerable<string> prefixArgs, string archivePath, params string[] trailingArgs)
     {
         var args = new List<string>(prefixArgs);
-        if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        if (ArchiveVolumeHelper.IsZipFamilyArchive(archivePath))
         {
             args.Add("-mcp=936");
         }

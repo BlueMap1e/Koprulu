@@ -13,6 +13,7 @@ internal static class ArchiveInspector
         {
             ct.ThrowIfCancellationRequested();
             var fileInfo = new FileInfo(archivePath);
+            var (totalSizeBytes, _) = ArchiveVolumeHelper.GetArchiveVolumeStats(archivePath);
             var guessedPassword = sevenZip.GuessPassword(archivePath);
             ArchiveListing listing;
             string? listingPassword = null;
@@ -32,6 +33,27 @@ internal static class ArchiveInspector
                 return null;
 
             bool isEncrypted = listing.IsEncrypted || listingPassword != null;
+            var externalMeta = TryDetectExternalProtocol(
+                entryNames,
+                markerPath => sevenZip.ReadEntryBytes(archivePath, markerPath, listingPassword ?? guessedPassword, ct)
+                              ?? sevenZip.ReadEntryBytes(archivePath, markerPath, ct: ct));
+            if (externalMeta != null)
+            {
+                var extPkg = CampaignClassifier.BuildExternalManagedPackage(
+                    sourcePath: archivePath,
+                    isDirectory: false,
+                    sizeBytes: totalSizeBytes,
+                    lastModified: fileInfo.LastWriteTime,
+                    externalMeta: externalMeta,
+                    entryPaths: entryNames);
+                if (isEncrypted)
+                {
+                    extPkg.IsEncrypted = true;
+                    extPkg.SuggestedPassword = guessedPassword;
+                }
+                return extPkg;
+            }
+
             string? metadataText = null;
             bool isMetadataEncrypted = false;
             var metadataPath = PayloadPathHelper.FindPackageMetadataPath(entryNames);
@@ -56,7 +78,7 @@ internal static class ArchiveInspector
                 pkg = CampaignClassifier.BuildCcmPackage(
                     sourcePath: archivePath,
                     isDirectory: false,
-                    sizeBytes: fileInfo.Length,
+                    sizeBytes: totalSizeBytes,
                     lastModified: fileInfo.LastWriteTime,
                     metadataText: metadataText,
                     entryPaths: entryNames);
@@ -66,7 +88,7 @@ internal static class ArchiveInspector
                 pkg = CampaignClassifier.BuildCcmPackage(
                     sourcePath: archivePath,
                     isDirectory: false,
-                    sizeBytes: fileInfo.Length,
+                    sizeBytes: totalSizeBytes,
                     lastModified: fileInfo.LastWriteTime,
                     metadataText: string.Empty,
                     entryPaths: entryNames);
@@ -81,7 +103,7 @@ internal static class ArchiveInspector
                 pkg = CampaignClassifier.BuildStandardPackage(
                     sourcePath: archivePath,
                     isDirectory: false,
-                    sizeBytes: fileInfo.Length,
+                    sizeBytes: totalSizeBytes,
                     lastModified: fileInfo.LastWriteTime,
                     entryPaths: entryNames);
             }
@@ -136,6 +158,24 @@ internal static class ArchiveInspector
             var relativeEntries = PathSafety.EnumerateFilesSkippingReparsePoints(dirPath)
                 .Select(f => Path.GetRelativePath(dirPath, f).Replace('\\', '/'))
                 .ToList();
+
+            var externalMeta = TryDetectExternalProtocol(
+                relativeEntries,
+                markerPath =>
+                {
+                    var fullMarker = PathSafety.CombineUnderRoot(dirPath, markerPath);
+                    return File.Exists(fullMarker) ? File.ReadAllBytes(fullMarker) : null;
+                });
+            if (externalMeta != null)
+            {
+                return CampaignClassifier.BuildExternalManagedPackage(
+                    sourcePath: effectiveSourcePath,
+                    isDirectory: effectiveIsDirectory,
+                    sizeBytes: 0,
+                    lastModified: dirInfo.LastWriteTime,
+                    externalMeta: externalMeta,
+                    entryPaths: relativeEntries);
+            }
 
             var metadataRel = PayloadPathHelper.FindPackageMetadataPath(relativeEntries);
             if (metadataRel != null)
@@ -265,5 +305,57 @@ internal static class ArchiveInspector
         };
         pkg.ModDependencies.Add(modName);
         return pkg;
+    }
+
+    private static ExternalProtocolMetadata? TryDetectExternalProtocol(
+        IReadOnlyCollection<string> entryPaths,
+        Func<string, byte[]?> readBytes)
+    {
+        var patchPath = PayloadPathHelper.FindMarkerFilePath(
+            entryPaths,
+            ["miyin-patch.json", "miyin-patch-aggregate.json"],
+            maxDepth: 1);
+        if (patchPath != null)
+        {
+            var bytes = readBytes(patchPath);
+            if (bytes != null)
+            {
+                var parsed = MetadataParser.TryParseMiyinPatchMetadata(MetadataParser.DecodeTextSmart(bytes));
+                if (parsed != null)
+                    return parsed;
+            }
+        }
+
+        var miyinMetaPath = PayloadPathHelper.FindMarkerFilePath(
+            entryPaths,
+            ["metadata.json"],
+            maxDepth: 1);
+        if (miyinMetaPath != null)
+        {
+            var bytes = readBytes(miyinMetaPath);
+            if (bytes != null)
+            {
+                var parsed = MetadataParser.TryParseMiyinMetadataJson(MetadataParser.DecodeTextSmart(bytes));
+                if (parsed != null)
+                    return parsed;
+            }
+        }
+
+        var companionManifestPath = PayloadPathHelper.FindMarkerFilePath(
+            entryPaths,
+            ["package.json"],
+            maxDepth: 1);
+        if (companionManifestPath != null)
+        {
+            var bytes = readBytes(companionManifestPath);
+            if (bytes != null)
+            {
+                var parsed = MetadataParser.TryParseCompanionManifestJson(MetadataParser.DecodeTextSmart(bytes));
+                if (parsed != null)
+                    return parsed;
+            }
+        }
+
+        return null;
     }
 }

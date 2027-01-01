@@ -22,7 +22,7 @@ public sealed class PackageScanner
     }
 
     public static bool IsSupportedArchive(string path) =>
-        SupportedArchiveExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+        ArchiveVolumeHelper.IsSupportedArchivePath(path);
 
     public static bool IsSupportedPackageFile(string path) =>
         IsSupportedArchive(path)
@@ -88,11 +88,9 @@ public sealed class PackageScanner
             foreach (var archivePath in archiveTargets)
             {
                 ct.ThrowIfCancellationRequested();
-                var fi = new FileInfo(archivePath);
-                if (!fi.Exists) continue;
+                if (!File.Exists(archivePath)) continue;
 
-                long size = fi.Length;
-                long mtimeTicks = fi.LastWriteTimeUtc.Ticks;
+                var (size, mtimeTicks) = ArchiveVolumeHelper.GetArchiveVolumeStats(archivePath);
 
                 if (_cacheStore.TryGetPackage(archivePath, size, mtimeTicks, out var cachedPkg) && cachedPkg != null)
                 {
@@ -234,8 +232,26 @@ public sealed class PackageScanner
 
         try
         {
-            if (File.Exists(Path.Combine(dirPath, "metadata.txt")))
+            if (File.Exists(Path.Combine(dirPath, "metadata.txt")) ||
+                File.Exists(Path.Combine(dirPath, "miyin-patch.json")) ||
+                File.Exists(Path.Combine(dirPath, "miyin-patch-aggregate.json")))
+            {
                 return true;
+            }
+
+            var metaJsonPath = Path.Combine(dirPath, "metadata.json");
+            if (File.Exists(metaJsonPath) &&
+                MetadataParser.TryParseMiyinMetadataJson(MetadataParser.DecodeTextSmart(File.ReadAllBytes(metaJsonPath))) != null)
+            {
+                return true;
+            }
+
+            var pkgJsonPath = Path.Combine(dirPath, "package.json");
+            if (File.Exists(pkgJsonPath) &&
+                MetadataParser.TryParseCompanionManifestJson(MetadataParser.DecodeTextSmart(File.ReadAllBytes(pkgJsonPath))) != null)
+            {
+                return true;
+            }
 
             var mapsDir = Path.Combine(dirPath, "Maps");
             if (Directory.Exists(mapsDir) &&

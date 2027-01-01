@@ -18,7 +18,8 @@ public enum PackageKind
     Campaign,
     ModPatch,
     LauncherCampaign,
-    EncryptedPending
+    EncryptedPending,
+    ExternalManaged
 }
 
 public sealed class CampaignPackage
@@ -34,6 +35,7 @@ public sealed class CampaignPackage
     public bool IsModPatch => Kind == PackageKind.ModPatch;
     public bool IsLauncherCampaign => Kind == PackageKind.LauncherCampaign;
     public bool IsEncryptedPending => Kind == PackageKind.EncryptedPending;
+    public bool IsExternalManaged => Kind == PackageKind.ExternalManaged;
     public string SourcePath { get; init; } = string.Empty;
     public bool IsDirectory { get; init; }
     public bool HasLotvPrologue { get; set; }
@@ -42,6 +44,8 @@ public sealed class CampaignPackage
     public string? LauncherMapRelativePath { get; set; }
     public List<string> SwitcherMapCandidates { get; init; } = [];
     public List<string> ModDependencies { get; init; } = new();
+    public string? ExternalBadgeLabel { get; set; }
+    public string? ExternalManagementNotice { get; set; }
     public bool IsEncrypted { get; set; }
     public bool IsMetadataEncrypted { get; set; }
     public string? SuggestedPassword { get; set; }
@@ -59,13 +63,12 @@ public sealed class CampaignPackage
         PackageKind.ModPatch => "Mod补丁",
         PackageKind.LauncherCampaign => "Switcher",
         PackageKind.EncryptedPending => "待解密",
+        PackageKind.ExternalManaged => string.IsNullOrWhiteSpace(ExternalBadgeLabel) ? "外置启动器" : ExternalBadgeLabel,
         _ => Format == PackageFormat.Ccm ? "CCM" : "非CCM"
     };
     public string SourceKindLabel => IsDirectory
         ? "文件夹"
-        : (Path.GetExtension(SourcePath).TrimStart('.') is { Length: > 0 } ext
-            ? ext.ToUpperInvariant()
-            : "压缩包");
+        : Services.ArchiveVolumeHelper.GetArchiveSourceKindLabel(SourcePath);
     public string DisplaySourcePath
     {
         get

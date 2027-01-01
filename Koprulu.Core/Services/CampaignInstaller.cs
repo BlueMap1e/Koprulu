@@ -65,6 +65,8 @@ public sealed class CampaignInstaller
         bool preserveExistingMaps = false,
         bool allowWhenGameRunning = false)
     {
+        EnsureNotExternalManaged(package);
+
         if (package.Campaign == CampaignType.Unknown && !(package.IsMetadataEncrypted && !package.IsDirectory))
             throw new InvalidOperationException("无法确定该战役包的所属战役，请先在战役库中指定战役分类。");
 
@@ -149,6 +151,8 @@ public sealed class CampaignInstaller
 
                 var inspected = ArchiveInspector.InspectDirectory(stagingDir, sourcePathHint: pendingPackage.SourcePath)
                     ?? throw new InvalidOperationException("无法识别加密压缩包内容：未包含有效的 .SC2Map 或 .SC2Mod。");
+
+                EnsureNotExternalManaged(inspected);
 
                 var effectiveCampaign = pendingPackage.Campaign != CampaignType.Unknown
                     ? pendingPackage.Campaign
@@ -268,6 +272,8 @@ public sealed class CampaignInstaller
         string? archivePassword = null,
         bool allowWhenGameRunning = false)
     {
+        EnsureNotExternalManaged(modPackage);
+
         if (!StarCraftLocator.IsValidStarCraftDirectory(sc2RootPath))
             throw new DirectoryNotFoundException($"无效的星际争霸 II 目录: {sc2RootPath}");
 
@@ -305,6 +311,8 @@ public sealed class CampaignInstaller
         string? archivePassword = null,
         bool allowWhenGameRunning = false)
     {
+        EnsureNotExternalManaged(package);
+
         if (!package.IsLauncherCampaign || string.IsNullOrWhiteSpace(package.LauncherMapRelativePath))
             throw new InvalidOperationException("该包不是有效的 Switcher 独立地图战役包。");
 
@@ -447,5 +455,15 @@ public sealed class CampaignInstaller
     {
         if (!allowWhenGameRunning && _isGameRunningCheck())
             throw new InvalidOperationException("检测到《星际争霸 II》或地图编辑器正在运行，请先关闭后再操作。");
+    }
+
+    private static void EnsureNotExternalManaged(CampaignPackage package)
+    {
+        if (package.IsExternalManaged)
+        {
+            throw new InvalidOperationException(
+                package.ExternalManagementNotice ??
+                $"「{package.Title}」使用外置启动器或专用补丁协议，Koprulu 不予部署，请使用其配套启动器或按原说明手动处理。");
+        }
     }
 }

@@ -6,7 +6,7 @@ namespace Koprulu.Core.Services;
 
 internal sealed class ScanCacheStore
 {
-    private const int CacheSchemaVersion = 2;
+    private const int CacheSchemaVersion = 3;
     private static readonly JsonSerializerOptions CacheJsonOptions = new()
     {
         WriteIndented = false,
@@ -146,6 +146,8 @@ internal sealed class ScanCacheStore
         public string? LauncherMapRelativePath { get; set; }
         public List<string> SwitcherMapCandidates { get; set; } = [];
         public List<string> ModDependencies { get; set; } = [];
+        public string? ExternalBadgeLabel { get; set; }
+        public string? ExternalManagementNotice { get; set; }
         public bool IsEncrypted { get; set; }
         public bool IsMetadataEncrypted { get; set; }
         public long LastModifiedUtcTicks { get; set; }
@@ -168,6 +170,8 @@ internal sealed class ScanCacheStore
             LauncherMapRelativePath = pkg.LauncherMapRelativePath,
             SwitcherMapCandidates = [.. pkg.SwitcherMapCandidates],
             ModDependencies = [.. pkg.ModDependencies],
+            ExternalBadgeLabel = pkg.ExternalBadgeLabel,
+            ExternalManagementNotice = pkg.ExternalManagementNotice,
             IsEncrypted = pkg.IsEncrypted,
             IsMetadataEncrypted = pkg.IsMetadataEncrypted,
             LastModifiedUtcTicks = pkg.LastModified.ToUniversalTime().Ticks
@@ -191,6 +195,8 @@ internal sealed class ScanCacheStore
             LauncherMapRelativePath = LauncherMapRelativePath,
             SwitcherMapCandidates = [.. SwitcherMapCandidates],
             ModDependencies = [.. ModDependencies],
+            ExternalBadgeLabel = ExternalBadgeLabel,
+            ExternalManagementNotice = ExternalManagementNotice,
             IsEncrypted = IsEncrypted,
             IsMetadataEncrypted = IsMetadataEncrypted,
             SuggestedPassword = IsEncrypted ? SevenZipClient.GuessPasswordFromFileName(SourcePath) : null,

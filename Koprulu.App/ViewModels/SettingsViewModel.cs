@@ -27,6 +27,7 @@ internal sealed partial class SettingsViewModel : ObservableObject
     public string DataDirectoryPath => _state.SettingsService.DataDirectory;
     public string AppVersionDisplay => _appVersionDisplay;
     public bool IsBusy => _state.IsBusy;
+    internal CleanupDeleteMode CleanupDeleteMode { get; set; } = CleanupDeleteMode.SendToRecycleBin;
 
     [ObservableProperty] private string _sc2Path = string.Empty;
     [ObservableProperty] private bool _isSc2PathValid;
@@ -74,6 +75,7 @@ internal sealed partial class SettingsViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(IsBusy));
         ArchiveUnusedModsCommand.NotifyCanExecuteChanged();
+        CleanUnmanagedGameFilesCommand.NotifyCanExecuteChanged();
         RemoveLibraryPathCommand.NotifyCanExecuteChanged();
         AddLibraryPathCommand.NotifyCanExecuteChanged();
     }
@@ -207,6 +209,115 @@ internal sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
+    [RelayCommand(CanExecute = nameof(CanExecuteMutatingCommand))]
+    private async Task CleanUnmanagedGameFilesAsync()
+    {
+        if (_state.IsBusy || !IsSc2PathValid) return;
+        if (!_state.EnsureGameClosed(_dialogs, "清理游戏目录残留")) return;
+
+        _state.SetBusy(true);
+        _state.SetStatus("正在扫描 Maps 与 Mods 目录中的未托管残留...");
+        List<UnmanagedGameEntry> items;
+        try
+        {
+            items = await Task.Run(() => GameDirectoryCleaner.FindUnmanagedItems(
+                Sc2Path,
+                _state.SettingsService.ManifestStore,
+                _state.ActiveState,
+                _state.Settings.InstalledExtraMods,
+                _state.Settings.InstalledLauncherCampaigns,
+                _state.ShutdownToken), _state.ShutdownToken);
+        }
+        catch (OperationCanceledException)
+        {
+            _state.SetStatus("已取消扫描");
+            _state.SetBusy(false);
+            return;
+        }
+        catch (Exception ex)
+        {
+            _state.SetBusy(false);
+            _state.SetStatus($"扫描失败: {ex.Message}");
+            _dialogs.ShowError(ex.Message, "扫描失败");
+            return;
+        }
+        finally
+        {
+            if (_state.IsBusy)
+                _state.SetBusy(false);
+        }
+
+        if (items.Count == 0)
+        {
+            const string cleanMsg = "游戏 Maps 与 Mods 目录很干净，未发现第三方未托管残留。";
+            _state.SetStatus(cleanMsg);
+            _state.EmitLog(cleanMsg);
+            _dialogs.ShowInfo(
+                "未在游戏 Maps 与 Mods 目录中检测到未托管的第三方残留。\n（官方战役槽位与 Koprulu 已托管的战役/Mod 不受影响）",
+                "清理游戏目录");
+            return;
+        }
+
+        long totalBytes = items.Sum(i => i.SizeBytes);
+        string sizeText = FormatByteSize(totalBytes);
+
+        var previewLines = items
+            .Take(10)
+            .Select(i => $"• {i.RelativePath.Replace('/', Path.DirectorySeparatorChar)}（{(i.IsDirectory ? "文件夹，" : "")}{FormatByteSize(i.SizeBytes)}）")
+            .ToList();
+        if (items.Count > 10)
+            previewLines.Add($"• ……另有 {items.Count - 10} 项");
+
+        bool confirmed = _dialogs.ConfirmYesNo(
+            $"检测到 {items.Count} 项未受 Koprulu 托管的 Maps/Mods 残留（共 {sizeText}）：\n\n" +
+            string.Join("\n", previewLines) +
+            "\n\n点击“移入回收站”将清理这些项目（不会影响官方战役槽位与 Koprulu 已安装内容）。",
+            "清理未托管 Maps / Mods",
+            AppDialogIcon.Warning,
+            yesText: "移入回收站",
+            noText: "取消");
+
+        if (!confirmed)
+        {
+            _state.SetStatus("已取消清理游戏目录");
+            return;
+        }
+
+        _state.SetBusy(true);
+        _state.ReportProgress(0, "正在清理未托管 Maps / Mods 残留...");
+        var progress = _state.CreateProgressReporter();
+        try
+        {
+            var result = await Task.Run(() => GameDirectoryCleaner.CleanUnmanagedItems(
+                Sc2Path,
+                items,
+                CleanupDeleteMode,
+                _state.IsGameRunning,
+                progress,
+                _state.ShutdownToken), _state.ShutdownToken);
+
+            _overview.RefreshActiveState();
+            var modeLabel = CleanupDeleteMode == CleanupDeleteMode.SendToRecycleBin ? "已移入系统回收站" : "已彻底删除";
+            var doneMsg = $"已清理 {result.RemovedCount} 项未托管 Maps/Mods 残留（释放 {sizeText}，{modeLabel}）";
+            _state.SetStatus(doneMsg);
+            _state.EmitLog(doneMsg);
+        }
+        catch (OperationCanceledException)
+        {
+            _state.SetStatus("已取消清理游戏目录");
+        }
+        catch (Exception ex)
+        {
+            _state.SetStatus($"清理失败: {ex.Message}");
+            _state.EmitLog($"清理未托管残留失败: {ex.Message}");
+            _dialogs.ShowError(ex.Message, "清理失败");
+        }
+        finally
+        {
+            _state.SetBusy(false);
+        }
+    }
+
     [RelayCommand]
     private void ResetUiSettings()
     {
@@ -297,6 +408,11 @@ internal sealed partial class SettingsViewModel : ObservableObject
 
         return false;
     }
+
+    private static string FormatByteSize(long bytes) =>
+        bytes >= 1024L * 1024L * 1024L
+            ? $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB"
+            : $"{bytes / (1024.0 * 1024.0):F1} MB";
 
     private void OnLogAdded(string line)
     {

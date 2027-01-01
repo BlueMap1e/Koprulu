@@ -117,6 +117,7 @@ public sealed class PackageImporter
 
             var uniqueFiles = packageFiles
                 .Where(f => !string.IsNullOrWhiteSpace(f))
+                .SelectMany(f => ArchiveVolumeHelper.EnumerateVolumeFamily(f))
                 .Select(Path.GetFullPath)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();

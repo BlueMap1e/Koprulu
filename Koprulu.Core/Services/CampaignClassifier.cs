@@ -178,6 +178,37 @@ internal static partial class CampaignClassifier
         return pkg;
     }
 
+    public static CampaignPackage BuildExternalManagedPackage(
+        string sourcePath,
+        bool isDirectory,
+        long sizeBytes,
+        DateTime lastModified,
+        ExternalProtocolMetadata externalMeta,
+        List<string> entryPaths)
+    {
+        var mapPaths = PayloadPathHelper.ExtractDistinctMapPayloadPaths(entryPaths);
+        var pkg = new CampaignPackage
+        {
+            Id = sourcePath,
+            Title = !string.IsNullOrWhiteSpace(externalMeta.Title) ? externalMeta.Title : CleanTitleFromPath(sourcePath),
+            Author = !string.IsNullOrWhiteSpace(externalMeta.Author) ? externalMeta.Author : externalMeta.BadgeLabel,
+            Version = !string.IsNullOrWhiteSpace(externalMeta.Version) ? externalMeta.Version : "-",
+            Description = externalMeta.Description ?? string.Empty,
+            Campaign = externalMeta.Campaign,
+            Format = PackageFormat.Standard,
+            Kind = PackageKind.ExternalManaged,
+            ExternalBadgeLabel = externalMeta.BadgeLabel,
+            ExternalManagementNotice = externalMeta.Notice,
+            SourcePath = sourcePath,
+            IsDirectory = isDirectory,
+            SizeBytes = sizeBytes,
+            LastModified = lastModified
+        };
+
+        PopulateEntryStats(pkg, entryPaths, mapPaths.Count);
+        return pkg;
+    }
+
     public static void PopulateEntryStats(CampaignPackage pkg, List<string> entryPaths, int mapCount)
     {
         pkg.MapCount = mapCount;
@@ -276,7 +307,7 @@ internal static partial class CampaignClassifier
     {
         var raw = Directory.Exists(path)
             ? Path.GetFileName(path)
-            : Path.GetFileNameWithoutExtension(path);
+            : ArchiveVolumeHelper.GetArchiveBaseNameWithoutExtension(path);
 
         return CleanTitleFromFileName(raw);
     }

@@ -39,6 +39,7 @@ public sealed class AppViewModelTests : IDisposable
         Assert.True(vm.Library.InstallPackageCommand.CanExecute(null));
         Assert.True(vm.Overview.RestoreCampaignCommand.CanExecute(CampaignType.WoL));
         Assert.True(vm.Settings.ArchiveUnusedModsCommand.CanExecute(null));
+        Assert.True(vm.Settings.CleanUnmanagedGameFilesCommand.CanExecute(null));
 
         // Simulate busy state via internal state store notification
         var stateField = typeof(MainViewModel).GetField("_state", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
@@ -51,6 +52,7 @@ public sealed class AppViewModelTests : IDisposable
         Assert.False(vm.Library.InstallPackageCommand.CanExecute(null));
         Assert.False(vm.Overview.RestoreCampaignCommand.CanExecute(CampaignType.WoL));
         Assert.False(vm.Settings.ArchiveUnusedModsCommand.CanExecute(null));
+        Assert.False(vm.Settings.CleanUnmanagedGameFilesCommand.CanExecute(null));
 
         state.SetBusy(false);
         Assert.True(vm.Library.ScanLibraryCommand.CanExecute(null));
@@ -480,6 +482,71 @@ public sealed class AppViewModelTests : IDisposable
         Assert.Equal(2, fakeDialogs.YesNoCancels.Count);
         Assert.Empty(fakeDialogs.Errors);
         Assert.Equal("before-cancel", await File.ReadAllTextAsync(Path.Combine(sc2Root, @"Maps\Campaign\thanson01.SC2Map")));
+    }
+
+    [Fact]
+    public async Task LibraryViewModel_ShowsNoticeAndBlocksInstall_ForExternalManagedPackage()
+    {
+        var fakeDialogs = new FakeDialogService();
+        var (vm, sc2Root, libDir, _) = CreateIsolatedMainViewModel("ExtManagedVm", dialogs: fakeDialogs);
+        CreateZipIn(libDir, "StarSpire.zip", new Dictionary<string, string>
+        {
+            ["metadata.json"] = """
+            {
+              "name": "杀戮尖塔",
+              "author": "王枫",
+              "version": "2.0.0",
+              "campaign": "custom",
+              "miyin": {
+                "format": 3,
+                "launch": "custom-launcher",
+                "companion": { "version": 1, "manifest": "package.json" }
+              }
+            }
+            """,
+            ["Maps/ArchipelagoCampaign/WoL/ap_all_in.SC2Map"] = "map"
+        });
+
+        await vm.Library.ScanLibraryAsync();
+        var pkg = Assert.Single(vm.Library.FilteredPackages);
+        Assert.True(pkg.IsExternalManaged);
+        Assert.True(vm.Library.IsSelectedExternalManaged);
+        Assert.False(vm.Library.IsSelectedNormalCampaign);
+        Assert.False(vm.Library.IsSelectedLauncherCampaign);
+        Assert.False(vm.Library.IsSelectedModPatch);
+
+        await vm.Library.InstallPackageCommand.ExecuteAsync(pkg);
+
+        Assert.Single(fakeDialogs.Infos);
+        Assert.Empty(fakeDialogs.Errors);
+        Assert.False(Directory.Exists(Path.Combine(sc2Root, "Maps", "ArchipelagoCampaign")));
+    }
+
+    [Fact]
+    public async Task SettingsViewModel_CleanUnmanagedGameFiles_RespectsConfirmationAndCleansResiduals()
+    {
+        var fakeDialogs = new FakeDialogService { NextConfirm = false };
+        var (vm, sc2Root, _, _) = CreateIsolatedMainViewModel("CleanVm", dialogs: fakeDialogs);
+        vm.Settings.CleanupDeleteMode = CleanupDeleteMode.PermanentDelete;
+
+        var leftoverDir = Path.Combine(sc2Root, "Maps", "ArchipelagoCampaign", "WoL");
+        Directory.CreateDirectory(leftoverDir);
+        await File.WriteAllTextAsync(Path.Combine(leftoverDir, "ap_all_in.SC2Map"), "ap");
+
+        // Cancel confirmation -> keeps file
+        await vm.Settings.CleanUnmanagedGameFilesCommand.ExecuteAsync(null);
+        Assert.Single(fakeDialogs.Confirmations);
+        Assert.True(Directory.Exists(leftoverDir));
+
+        // Confirm -> deletes unmanaged file
+        fakeDialogs.NextConfirm = true;
+        await vm.Settings.CleanUnmanagedGameFilesCommand.ExecuteAsync(null);
+        Assert.Equal(2, fakeDialogs.Confirmations.Count);
+        Assert.False(Directory.Exists(Path.Combine(sc2Root, "Maps", "ArchipelagoCampaign")));
+
+        // Clean state -> shows info dialog
+        await vm.Settings.CleanUnmanagedGameFilesCommand.ExecuteAsync(null);
+        Assert.Single(fakeDialogs.Infos);
     }
 
     private (MainViewModel Vm, string Sc2Root, string LibDir, SettingsService Settings) CreateIsolatedMainViewModel(

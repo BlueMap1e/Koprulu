@@ -41,6 +41,7 @@
                 <ComboBoxItem Content="仅非 CCM 包" />
                 <ComboBoxItem Content="仅 Mod 补丁" />
                 <ComboBoxItem Content="仅 Switcher 直启" />
+                <ComboBoxItem Content="外置启动器 / 专用补丁" />
             </ComboBox>
 
             <ui:Button Grid.Column="6"
@@ -229,6 +230,18 @@
                                 BorderThickness="1"
                                 Visibility="{Binding IsSelectedLauncherCampaign, Converter={StaticResource BoolToVis}}">
                             <TextBlock Text="{Binding SelectedLauncherMapBannerPath, StringFormat=Switcher 独立地图（不覆盖官方战役），入口：Maps/{0}}"
+                                       FontSize="12"
+                                       TextWrapping="Wrap" />
+                        </Border>
+
+                        <Border Padding="10,7"
+                                Margin="0,0,0,8"
+                                CornerRadius="6"
+                                Background="#26F43F5E"
+                                BorderBrush="#88F43F5E"
+                                BorderThickness="1"
+                                Visibility="{Binding IsSelectedExternalManaged, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{Binding SelectedExternalManagedMessage}"
                                        FontSize="12"
                                        TextWrapping="Wrap" />
                         </Border>
